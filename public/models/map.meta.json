@@ -1,0 +1,8 @@
+{
+  "id": "stadium-showcase",
+  "name": "Stadium Showcase",
+  "author": "Samifying",
+  "decoration": "16x12Day",
+  "noStadium": false,
+  "defaultMood": "sunset"
+}

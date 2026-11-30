@@ -1,0 +1,41 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "samify-ing",
+  "account_id": "0d85e00b46cc3ecd648d2d1ab037ccf4",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-10-30",
+  "workers_dev": false,
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "samify-credits",
+      "database_id": "20af1c8f-9a49-4c70-bbd1-93603be21b93"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "SKIN_TEMPLATES",
+      "bucket_name": "samify-skin-templates"
+    }
+  ],
+  "routes": [
+    {
+      "pattern": "samify.ing",
+      "custom_domain": true
+    }
+  ],
+  "triggers": {
+    "crons": ["0 6 * * *"]
+  }
+}

@@ -1,0 +1,29 @@
+# Copy this file to `.dev.vars` for local development (`npm run dev`).
+# `.dev.vars` is gitignored — NEVER commit real credentials or secrets.
+#
+# Setup instructions:
+# 1. Register an application at https://dev.twitch.tv/console/apps
+# 2. Add OAuth Redirect URLs:
+#      Local dev:  http://localhost:5173/api/auth/twitch/callback
+#      Production: https://samify.ing/api/auth/twitch/callback
+# 3. Generate a 32-byte random SESSION_SECRET, for example:
+#      node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+# 4. For production deployments, upload the 3 required secrets via Wrangler:
+#      npx wrangler secret put TWITCH_CLIENT_ID
+#      npx wrangler secret put TWITCH_CLIENT_SECRET
+#      npx wrangler secret put SESSION_SECRET
+
+# Twitch OAuth application Client ID
+TWITCH_CLIENT_ID=<your-twitch-client-id>
+
+# Twitch OAuth application Client Secret
+TWITCH_CLIENT_SECRET=<your-twitch-client-secret>
+
+# Optional numeric Twitch User ID of the channel broadcaster (auto-resolved from login 'samifying' when omitted)
+TWITCH_BROADCASTER_ID=
+
+# Optional comma-separated list of additional numeric Twitch User IDs granted admin access ('samifying' and 'bompi_me' are hardcoded)
+ADMIN_TWITCH_IDS=
+
+# High-entropy secret (at least 32 random bytes) used to HMAC-SHA-256 sign session & OAuth state cookies
+SESSION_SECRET=<generate-at-least-32-random-bytes>

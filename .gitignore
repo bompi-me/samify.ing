@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.wrangler/
+.playwright-mcp/
+.impeccable/review/
+.impeccable/config.local.json
+.impeccable/live/sessions/
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+assets/Sami x LTW - *.zip

@@ -1,0 +1,567 @@
+@import 'tailwindcss';
+@plugin 'daisyui' {
+  themes: false;
+}
+
+@plugin 'daisyui/theme' {
+  name: 'samify';
+  default: true;
+  prefersdark: true;
+  color-scheme: dark;
+
+  --color-base-100: #131317;
+  --color-base-200: #0c0c10;
+  --color-base-300: #09090c;
+  --color-base-content: #f4f2ec;
+
+  --color-primary: #f59e0b;
+  --color-primary-content: #140d02;
+
+  --color-secondary: #9146ff;
+  --color-secondary-content: #ffffff;
+
+  --color-accent: #fbbf24;
+  --color-accent-content: #140d02;
+
+  --color-neutral: #1b1b22;
+  --color-neutral-content: #f4f2ec;
+
+  --color-info: #38bdf8;
+  --color-info-content: #051824;
+
+  --color-success: #34d399;
+  --color-success-content: #041d13;
+
+  --color-warning: #fbbf24;
+  --color-warning-content: #140d02;
+
+  --color-error: #fb7185;
+  --color-error-content: #24050b;
+
+  --radius-selector: 3px;
+  --radius-field: 4px;
+  --radius-box: 5px;
+
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+@theme {
+  --font-display: 'Chakra Petch', sans-serif;
+  --font-sans: 'Figtree Variable', 'Figtree', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+
+  --color-paddock-canvas: #09090c;
+  --color-carbon-well: #0c0c10;
+  --color-carbon-chamber: #131317;
+  --color-carbon-elevated: #1b1b22;
+  --color-paddock-chalk: #f4f2ec;
+  --color-paddock-sand: #b8b3a6;
+  --color-paddock-ash: #9d988b;
+  --color-shiba-amber: #f59e0b;
+  --color-shiba-gold: #fbbf24;
+  --color-sunglass-ink: #140d02;
+  --color-twitch-violet: #9146ff;
+  --color-twitch-violet-deep: #772ce8;
+  --color-twitch-ice: #ede4ff;
+  --color-telemetry-sky: #38bdf8;
+  --color-telemetry-emerald: #34d399;
+  --color-telemetry-rose: #fb7185;
+
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 5px;
+
+  --spacing-xs: 4px;
+  --spacing-sm: 8px;
+  --spacing-md: 14px;
+  --spacing-lg: 20px;
+  --spacing-xl: 32px;
+
+  --ease-shutter: cubic-bezier(0.2, 0.9, 0.2, 1);
+}
+
+:root {
+  --chamfer-lg: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px);
+  --chamfer-lg-inner: polygon(13.5px 0, 100% 0, 100% calc(100% - 13.5px), calc(100% - 13.5px) 100%, 0 100%, 0 13.5px);
+  --chamfer-md: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+  --chamfer-md-inner: polygon(9.5px 0, 100% 0, 100% calc(100% - 9.5px), calc(100% - 9.5px) 100%, 0 100%, 0 9.5px);
+  --chamfer-sm: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+  --chamfer-sm-inner: polygon(6.5px 0, 100% 0, 100% calc(100% - 6.5px), calc(100% - 6.5px) 100%, 0 100%, 0 6.5px);
+
+  font-family: var(--font-sans);
+  color: var(--color-paddock-chalk);
+  background-color: var(--color-paddock-canvas);
+  caret-color: var(--color-shiba-amber);
+  font-synthesis: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-carbon-elevated) var(--color-paddock-canvas);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+::selection {
+  background-color: rgba(245, 158, 11, 0.34);
+  color: var(--color-paddock-chalk);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--color-paddock-canvas);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-carbon-elevated);
+  border-radius: var(--radius-sm);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100dvh;
+  overflow-x: hidden;
+  background-color: var(--color-paddock-canvas);
+  color: var(--color-paddock-chalk);
+}
+
+#root {
+  min-height: 100dvh;
+}
+
+a {
+  text-underline-offset: 3px;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+button:not(:disabled) {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-shiba-gold);
+  outline-offset: 2px;
+}
+
+/* DESIGN.md Typography Roles */
+.ds-display {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  line-height: 1.06;
+  text-wrap: balance;
+}
+
+.ds-headline {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 1.5rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  line-height: 1.1;
+}
+
+.ds-title {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  line-height: 1.2;
+}
+
+.ds-body {
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.ds-control {
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.ds-label {
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.ds-micro {
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.ds-telemetry {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+/* DESIGN.md Layout & Component Surfaces */
+.ds-drawer {
+  width: min(320px, 100vw);
+}
+
+.ds-modal {
+  width: min(440px, calc(100vw - 28px));
+}
+
+.ds-chamber-hud {
+  background-color: rgba(19, 19, 23, 0.88);
+  backdrop-filter: blur(12px);
+}
+
+.ds-input-well {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 7px 11px;
+  border-radius: var(--radius-md);
+  background-color: var(--color-carbon-well);
+  color: var(--color-paddock-chalk);
+  border: 1px solid rgba(244, 242, 236, 0.12);
+  transition: border-color 140ms var(--ease-shutter);
+}
+
+.ds-input-well:hover,
+.ds-input-well:focus-within {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.ds-icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  background-color: var(--color-carbon-elevated);
+  color: var(--color-paddock-sand);
+  border: 1px solid rgba(244, 242, 236, 0.12);
+  transition:
+    color 140ms var(--ease-shutter),
+    border-color 140ms var(--ease-shutter),
+    background-color 140ms var(--ease-shutter);
+}
+
+.ds-icon-button:hover:not(:disabled) {
+  color: var(--color-paddock-chalk);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.ds-chip-capability {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  background-color: var(--color-carbon-elevated);
+  color: var(--color-paddock-chalk);
+  border: 1px solid rgba(244, 242, 236, 0.12);
+}
+
+.ds-chip-capability:hover:not(:disabled) {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+/* Continuous 1px Double-Layer Chamfered Shells */
+.ds-chamfer-lg {
+  --chamfer-cut: 14px;
+  --chamfer-cut-inner: 13.5px;
+  padding: 1px;
+  clip-path: var(--chamfer-lg);
+}
+
+.ds-chamfer-lg > .ds-chamfer-body {
+  clip-path: var(--chamfer-lg-inner);
+}
+
+.ds-chamfer-md {
+  --chamfer-cut: 10px;
+  --chamfer-cut-inner: 9.5px;
+  padding: 1px;
+  clip-path: var(--chamfer-md);
+}
+
+.ds-chamfer-md > .ds-chamfer-body {
+  clip-path: var(--chamfer-md-inner);
+}
+
+.ds-chamfer-sm {
+  --chamfer-cut: 7px;
+  --chamfer-cut-inner: 6.5px;
+  padding: 1px;
+  clip-path: var(--chamfer-sm);
+}
+
+.ds-chamfer-sm > .ds-chamfer-body {
+  clip-path: var(--chamfer-sm-inner);
+}
+
+.ds-dock-tl {
+  padding: 0 1px 1px 0;
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% calc(100% - var(--chamfer-cut)),
+    calc(100% - var(--chamfer-cut)) 100%,
+    0 100%
+  );
+}
+
+.ds-dock-tl > .ds-chamfer-body {
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% calc(100% - var(--chamfer-cut-inner)),
+    calc(100% - var(--chamfer-cut-inner)) 100%,
+    0 100%
+  );
+}
+
+.ds-dock-tr {
+  padding: 0 0 1px 1px;
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% 100%,
+    var(--chamfer-cut) 100%,
+    0 calc(100% - var(--chamfer-cut))
+  );
+}
+
+.ds-dock-tr > .ds-chamfer-body {
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% 100%,
+    var(--chamfer-cut-inner) 100%,
+    0 calc(100% - var(--chamfer-cut-inner))
+  );
+}
+
+.ds-dock-br {
+  padding: 1px 0 0 1px;
+  clip-path: polygon(
+    var(--chamfer-cut) 0,
+    100% 0,
+    100% 100%,
+    0 100%,
+    0 var(--chamfer-cut)
+  );
+}
+
+.ds-dock-br > .ds-chamfer-body {
+  clip-path: polygon(
+    var(--chamfer-cut-inner) 0,
+    100% 0,
+    100% 100%,
+    0 100%,
+    0 var(--chamfer-cut-inner)
+  );
+}
+
+.ds-frame-carbon {
+  background: rgba(244, 242, 236, 0.13);
+}
+
+.ds-frame-amber {
+  background: linear-gradient(
+    135deg,
+    rgba(245, 158, 11, 0.78) 0%,
+    rgba(244, 242, 236, 0.16) 52%,
+    rgba(245, 158, 11, 0.34) 100%
+  );
+}
+
+.ds-frame-twitch {
+  background: linear-gradient(
+    135deg,
+    rgba(169, 112, 255, 0.68) 0%,
+    rgba(145, 70, 255, 0.25) 100%
+  );
+}
+
+.ds-frame-hud {
+  background: rgba(244, 242, 236, 0.15);
+}
+
+/* Snappy 140ms Diagonal Shutter-Sweep CTA */
+.ds-shutter {
+  position: relative;
+  overflow: hidden;
+  clip-path: var(--chamfer-sm);
+  transition:
+    background-color 140ms var(--ease-shutter),
+    color 140ms var(--ease-shutter),
+    transform 140ms var(--ease-shutter);
+}
+
+.ds-shutter::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    112deg,
+    transparent 22%,
+    rgba(255, 255, 255, 0.36) 50%,
+    transparent 78%
+  );
+  transform: translateX(-128%) skewX(-18deg);
+  transition: transform 240ms var(--ease-shutter);
+  pointer-events: none;
+}
+
+.ds-shutter:hover:not(:disabled)::after,
+.ds-shutter:focus-visible:not(:disabled)::after {
+  transform: translateX(128%) skewX(-18deg);
+}
+
+.ds-shutter:active:not(:disabled) {
+  transform: scale(0.986);
+}
+
+/* Continuous 1px Double-Layer Chamfered Secondary Button Shell */
+.ds-shutter-secondary {
+  padding: 1px;
+  background-color: rgba(244, 242, 236, 0.18);
+}
+
+.ds-shutter-secondary:hover:not(:disabled),
+.ds-shutter-secondary:focus-visible:not(:disabled) {
+  background-color: rgba(245, 158, 11, 0.68);
+}
+
+.ds-shutter-secondary > .ds-shutter-secondary-inner {
+  clip-path: var(--chamfer-sm-inner);
+}
+
+/* Skewed Broadcast Feature & Status Tags */
+.ds-skew-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  transform: skewX(-10deg);
+}
+
+.ds-skew-tag > .ds-skew-unskew {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  transform: skewX(10deg);
+}
+
+/* 3D Studio Fullscreen Viewport Stage */
+.studio-fullscreen-stage {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  overflow: hidden;
+  background-color: var(--color-paddock-canvas);
+}
+
+.viewport-canvas-wrap {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.viewport-canvas-wrap:active {
+  cursor: grabbing;
+}
+
+.viewport-canvas-wrap canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.viewport-loader {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(9, 9, 12, 0.78);
+  z-index: 5;
+}
+
+.viewport-error {
+  color: var(--color-telemetry-rose);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  padding: 1rem;
+  text-align: center;
+}
+
+/* Color Swatch Input Reset */
+.ds-color-input {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ds-color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.ds-color-input::-webkit-color-swatch {
+  border: 1px solid rgba(244, 242, 236, 0.24);
+  border-radius: var(--radius-xs);
+}
+
+.ds-no-scrollbar {
+  scrollbar-width: none;
+}
+
+.ds-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-shutter,
+  .ds-shutter::after {
+    transition: none !important;
+  }
+
+  .ds-shutter::after {
+    display: none;
+  }
+}
