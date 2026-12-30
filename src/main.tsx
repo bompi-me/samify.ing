@@ -1545,11 +1545,12 @@ function App() {
             captureCameraRef={captureCameraRef}
             prefetchSkinRef={prefetchSkinRef}
             onAutoDowngradeQuality={handleAutoDowngradeQuality}
+            downloadingSkin={downloadingSkin}
             softwareRenderer={softwareWebGl}
             onSoftwareRendererDetected={handleSoftwareRendererDetected}
           />
 
-          {softwareWebGl && !hwAccelBannerDismissed && (
+          {detectedQuality.isSoftwareRenderer && !hwAccelBannerDismissed && (
             <div
               role="alert"
               className="pointer-events-none fixed top-3 right-3 left-3 z-30 flex justify-center sm:left-84"
@@ -1557,15 +1558,15 @@ function App() {
               <ChamferFrame
                 size="sm"
                 tone="amber"
-                className="pointer-events-auto max-w-xl"
+                className="pointer-events-auto w-full max-w-[36rem]"
                 bodyClassName="flex items-center gap-sm px-3 py-2 text-paddock-chalk"
               >
                 <AlertTriangle size={15} className="shrink-0 text-shiba-amber" />
-                <span className="ds-micro font-normal text-paddock-chalk/95">
+                <span className="ds-micro min-w-0 font-normal text-paddock-chalk/95">
                   <strong className="font-semibold text-shiba-gold">
-                    Graphics acceleration is off
+                    Your browser is using software rendering.
                   </strong>{' '}
-                  in your browser — turn it on in Browser Settings → System for smooth 3D.
+                  Check your browser’s hardware acceleration settings for smoother 3D.
                 </span>
                 <button
                   type="button"

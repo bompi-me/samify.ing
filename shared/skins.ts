@@ -8,6 +8,8 @@ export type FinishMode = 'authored' | 'pearlescent' | 'satin'
 
 export type PartEmissiveMode = 'none' | 'tint' | 'authored' | 'hybrid'
 
+export type PartEmissiveTrigger = 'authored' | 'brake'
+
 export type GlassEmissiveMode = 'none' | 'tint' | 'authored' | 'gear-hud-6seg'
 
 export type QualityTier = 'lite' | 'high'
@@ -95,6 +97,8 @@ export interface SkinPbrPartManifest {
   finishApplies: boolean
   /** How *_I illumination is colored on this part. */
   emissiveMode: PartEmissiveMode
+  /** Optional override controlling when *_I lights up ('brake' maps body pattern glow to code 3). */
+  emissiveTrigger?: PartEmissiveTrigger
 }
 
 export interface SkinGlassPartManifest {
@@ -275,6 +279,21 @@ export const STANDARD_SKIN_FAMILIES: ReadonlyArray<StandardSkinFamily> = []
 
 export function isStandardSkin(skin: SkinManifest | null | undefined): boolean {
   return skin?.tier === 'standard'
+}
+
+// The game amplifies brake RGB much more than the original continuous glow.
+export const BRAKE_CONTOUR_GAIN = 0.4
+// Pale ink keeps Topo Flow readable even when the brake layer is off.
+export const TOPO_CONTOUR_WHITE = 0.23
+
+export function resolvePartEmissiveTrigger(
+  skinId: string,
+  partPrefix: 'Skin' | 'Details' | 'Wheels',
+  part: SkinPbrPartManifest
+): PartEmissiveTrigger {
+  if (part.emissiveTrigger) return part.emissiveTrigger
+  if (skinId === 'ltw-topo' && partPrefix === 'Skin') return 'brake'
+  return 'authored'
 }
 
 export function getStandardFamilyById(

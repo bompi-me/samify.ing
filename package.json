@@ -15,6 +15,7 @@
     "@fontsource-variable/figtree": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@fontsource/chakra-petch": "^5.3.0",
+    "@jsquash/webp": "^1.5.0",
     "@tailwindcss/vite": "^4.1.0",
     "@types/three": "^0.186.0",
     "daisyui": "^5.0.0",

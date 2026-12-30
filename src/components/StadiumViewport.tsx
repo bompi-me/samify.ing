@@ -5,7 +5,12 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { resolveSkinTextureUrl } from '../../shared/skins'
+import {
+  BRAKE_CONTOUR_GAIN,
+  TOPO_CONTOUR_WHITE,
+  resolvePartEmissiveTrigger,
+  resolveSkinTextureUrl,
+} from '../../shared/skins'
 import type {
   CameraPreset,
   FinishMode,
@@ -38,6 +43,7 @@ interface StadiumViewportProps {
   prefetchSkinRef?: React.MutableRefObject<((skin: SkinManifest) => void) | null>
   onAutoDowngradeQuality?: () => void
   softwareRenderer?: boolean
+  downloadingSkin: boolean
   onSoftwareRendererDetected?: () => void
 }
 
@@ -53,7 +59,15 @@ interface SharedCarUniforms {
   uFinishMode: { value: number }
   uGlowIntensity: { value: number }
   uMoodEmissiveBoost: { value: number }
+  uVehicleLightsOn: { value: number }
   uTime: { value: number }
+}
+
+function moodVehicleLightsOn(mood: StadiumMood): number {
+  if (mood === 'night') return 1.0
+  if (mood === 'sunset') return 0.75
+  if (mood === 'sunrise') return 0.15
+  return 0.0
 }
 
 interface SearchlightBeamNode {
@@ -1283,6 +1297,7 @@ interface ResolvedPbrPartTextures {
 
 function buildTrackmaniaPbrMaterial(
   partName: string,
+  skinId: string,
   spec: SkinPbrPartManifest,
   textures: ResolvedPbrPartTextures,
   shared: SharedCarUniforms,
@@ -1308,8 +1323,15 @@ function buildTrackmaniaPbrMaterial(
   const useColorMask = Boolean(spec.colorMaskUrl)
   const colorMaskHasSecondary = Boolean(spec.colorMaskUrl && spec.colorMaskHasSecondary)
   const emissiveModeInt = partEmissiveModeToInt(spec.emissiveMode, Boolean(spec.emissiveUrl))
+  const partPrefix: 'Skin' | 'Details' | 'Wheels' = partName.includes('Details')
+    ? 'Details'
+    : partName.includes('Wheel')
+      ? 'Wheels'
+      : 'Skin'
+  const emissiveTriggerBrake =
+    resolvePartEmissiveTrigger(skinId, partPrefix, spec) === 'brake'
 
-  mat.customProgramCacheKey = () => 'tm-pbr-manifest-v7'
+  mat.customProgramCacheKey = () => 'tm-pbr-manifest-v12'
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPbrTex = { value: textures.pbr }
@@ -1327,6 +1349,8 @@ function buildTrackmaniaPbrMaterial(
     shader.uniforms.uFinishApplies = { value: spec.finishApplies ? 1.0 : 0.0 }
     shader.uniforms.uPaintMetalnessScale = { value: spec.paintMetalnessScale ?? 0.52 }
     shader.uniforms.uEmissiveMode = { value: emissiveModeInt }
+    shader.uniforms.uEmissiveTriggerBrake = { value: emissiveTriggerBrake ? 1.0 : 0.0 }
+    shader.uniforms.uTopoBody = { value: skinId === 'ltw-topo' && partPrefix === 'Skin' ? 1 : 0 }
 
     shader.uniforms.uColor1Srgb = shared.uColor1Srgb
     shader.uniforms.uColor2Srgb = shared.uColor2Srgb
@@ -1339,7 +1363,7 @@ function buildTrackmaniaPbrMaterial(
     shader.uniforms.uFinishMode = shared.uFinishMode
     shader.uniforms.uGlowIntensity = shared.uGlowIntensity
     shader.uniforms.uMoodEmissiveBoost = shared.uMoodEmissiveBoost
-
+    shader.uniforms.uVehicleLightsOn = shared.uVehicleLightsOn
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -1375,6 +1399,7 @@ function buildTrackmaniaPbrMaterial(
         uniform float uFinishMode;
         uniform float uGlowIntensity;
         uniform float uMoodEmissiveBoost;
+        uniform float uVehicleLightsOn;
         uniform float uUsePbrTex;
         uniform float uUseColorMask;
         uniform float uColorMaskHasSecondary;
@@ -1383,6 +1408,8 @@ function buildTrackmaniaPbrMaterial(
         uniform float uFinishApplies;
         uniform float uPaintMetalnessScale;
         uniform float uEmissiveMode;
+        uniform float uEmissiveTriggerBrake;
+        uniform float uTopoBody;
         varying vec3 vCarPos;
         varying vec2 vTmUv;
 
@@ -1444,9 +1471,37 @@ function buildTrackmaniaPbrMaterial(
           tmSecondaryLin = uSecondaryColorLin * (0.35 + 0.75 * tmArtistT);
         }
 
+        float tmEffGradMask = tmGradMask;
+        float tmEffSecMask = tmSecondaryMask;
+        vec3 tmEffSecLin = tmSecondaryLin;
+        if (uColorMaskHasSecondary > 0.5 && tmGradMask > 0.05 && tmSecondaryMask > 0.0) {
+          tmEffGradMask = mix(tmGradMask, 1.0, tmArtistT);
+          tmEffSecMask = tmSecondaryMask * (1.0 - tmArtistT);
+          if (uSecondaryMode < 0.5) {
+            tmEffSecLin = min(tmSecondaryLin, vec3(0.24));
+          }
+        }
+
+        if (uTopoBody > 0.5 && uIsSolid > 0.5 && uSecondaryMode < 0.5 && tmSecondaryMask > 0.0) {
+          float edge = smoothstep(0.45, 0.75, tmGradMask);
+          tmEffGradMask = mix(tmGradMask, tmEffGradMask, edge);
+          tmEffSecMask *= edge;
+        } else if (uTopoBody > 0.5 && uSecondaryMode < 0.5 && tmSecondaryMask > 0.0) {
+          float inset = 0.232 - 0.195 * vTmUv.y - abs(vTmUv.x - 0.5);
+          float nose = smoothstep(-0.003, 0.003, inset) * smoothstep(0.60, 0.71, vTmUv.y);
+          float blend = nose * (1.0 - smoothstep(0.05, 0.6, tmGradMask));
+          float fade = max(tmGradMask, 1.0 - smoothstep(0.57, 0.98, vTmUv.y));
+          tmEffGradMask = mix(tmEffGradMask, fade, blend);
+          tmEffSecMask *= 1.0 - blend;
+        }
+
         vec3 tmFinalAlbedo = diffuseColor.rgb;
-        tmFinalAlbedo = mix(tmFinalAlbedo, tmSecondaryLin, tmSecondaryMask);
-        tmFinalAlbedo = mix(tmFinalAlbedo, tmPaintLin, tmGradMask);
+        tmFinalAlbedo = mix(tmFinalAlbedo, tmEffSecLin, tmEffSecMask);
+        tmFinalAlbedo = mix(tmFinalAlbedo, tmPaintLin, tmEffGradMask);
+        vec4 tmEm = texture2D(uEmissiveTex, vTmUv);
+        if (uTopoBody > 0.5 && tmEm.a <= 110.5 / 255.0) {
+          tmFinalAlbedo = mix(tmFinalAlbedo, vec3(1.0), ${TOPO_CONTOUR_WHITE} * tmGradMask * tmEm.r);
+        }
         tmFinalAlbedo = mix(tmFinalAlbedo, diffuseColor.rgb, tmPreserveMask);
         diffuseColor.rgb = tmFinalAlbedo;`
       )
@@ -1487,15 +1542,61 @@ function buildTrackmaniaPbrMaterial(
         '#include <emissivemap_fragment>',
         `totalEmissiveRadiance = vec3(0.0);
         if (uEmissiveMode > 0.5) {
-          vec4 tmEm = texture2D(uEmissiveTex, vTmUv);
-          float tmEmAlpha = tmEm.a > 0.002 ? max(tmEm.a, 0.38) : 0.0;
+          // Fetch uninterpolated base-mip alpha so bilinear filtering never synthesizes brake codes.
+          ivec2 emDim = textureSize(uEmissiveTex, 0);
+          vec2 emCoord = clamp(vTmUv, vec2(0.0), vec2(1.0)) * vec2(emDim) - vec2(0.5);
+          ivec2 emBase = ivec2(floor(emCoord));
+          ivec2 emMax = max(emDim - ivec2(1), ivec2(0));
+          float a00 = texelFetch(uEmissiveTex, clamp(emBase, ivec2(0), emMax), 0).a;
+          float a10 = texelFetch(uEmissiveTex, clamp(emBase + ivec2(1, 0), ivec2(0), emMax), 0).a;
+          float a01 = texelFetch(uEmissiveTex, clamp(emBase + ivec2(0, 1), ivec2(0), emMax), 0).a;
+          float a11 = texelFetch(uEmissiveTex, clamp(emBase + ivec2(1, 1), ivec2(0), emMax), 0).a;
+          float trigA = max(max(a00, a10), max(a01, a11));
+          bool topoWing = uTopoBody > 0.5 && vTmUv.x >= 0.075 && vTmUv.x < 0.35
+            && vTmUv.y >= 0.87 && vTmUv.y < 0.9 && trigA >= 149.5 / 255.0 && trigA <= 160.5 / 255.0;
+          bool brakeContour = uEmissiveTriggerBrake > 0.5 && trigA > 0.002 && (trigA <= 110.5 / 255.0 || topoWing);
+          if (brakeContour) {
+            trigA = 3.0 / 255.0;
+          }
+
+          float tmTriggerGate = 0.0;
+          if (trigA <= 0.002) {
+            tmTriggerGate = 0.0;
+          } else if (trigA < 0.08) {
+            // Brake lights (code 3): off in Day, dim running tail in Sunset/Night.
+            tmTriggerGate = 0.38 * 0.35 * uVehicleLightsOn;
+          } else if (trigA < 0.20) {
+            tmTriggerGate = 0.38;
+          } else if (trigA < 0.31) {
+            // Brake heat (code 64): off while parked.
+            tmTriggerGate = 0.0;
+          } else if (trigA < 0.44) {
+            // Always-on self-illumination (code 97).
+            tmTriggerGate = 0.38;
+          } else if (trigA < 0.56) {
+            // Headlights / front lights (code 128).
+            tmTriggerGate = 0.38 * uVehicleLightsOn;
+          } else if (trigA < 0.69) {
+            // Rear speedometer / turbo LEDs (code 157).
+            tmTriggerGate = 0.38;
+          } else if (trigA < 0.94) {
+            // Exhaust heat / boost (codes 192, 224): off while parked.
+            tmTriggerGate = 0.0;
+          } else {
+            // Night self-illumination (code 255).
+            tmTriggerGate = 0.38 * uVehicleLightsOn;
+          }
+
           float tmEmLuma = dot(tmEm.rgb, vec3(0.2126, 0.7152, 0.0722));
-          float tmEmStrength = tmEmLuma * tmEmAlpha;
+          float tmEmStrength = tmEmLuma * tmTriggerGate;
           vec3 tmTintCol = uIsSolid > 0.5
             ? tmSrgbToLinear(uColor1Srgb)
             : tmSrgbToLinear(mix(uColor1Srgb, uColor2Srgb, clamp(tmT * 0.85 + 0.15, 0.0, 1.0)));
-          tmTintCol = mix(tmTintCol, vec3(1.0), 0.16) * tmEmStrength;
-          vec3 tmAuthoredCol = tmSrgbToLinear(tmEm.rgb) * tmEmAlpha;
+          bool topoContour = uTopoBody > 0.5 && brakeContour;
+          // Show the contour's running light in dusk/night previews, separately from brake gain.
+          if (topoContour) tmEmStrength = tmEmLuma * 0.38 * uVehicleLightsOn;
+          tmTintCol = mix(tmTintCol, vec3(1.0), brakeContour && !topoContour ? 0.0 : 0.16) * tmEmStrength;
+          vec3 tmAuthoredCol = tmSrgbToLinear(tmEm.rgb) * tmTriggerGate;
           float tmEmPaintWeight = uUseColorMask > 0.5
             ? smoothstep(0.01, 0.08, tmGradMask)
             : tmGradMask;
@@ -1509,6 +1610,7 @@ function buildTrackmaniaPbrMaterial(
             float keepAuthored = smoothstep(0.06, 0.20, emChroma);
             tmOutEm = mix(tmMaskedTintCol, tmAuthoredCol, keepAuthored);
           }
+          if (brakeContour && !topoContour) tmOutEm *= pow(${BRAKE_CONTOUR_GAIN}, 2.2);
           totalEmissiveRadiance = tmOutEm * uGlowIntensity * uMoodEmissiveBoost * 2.35;
 
 
@@ -1557,7 +1659,6 @@ function buildGlassMaterial(
     shader.uniforms.uIsSolid = shared.uIsSolid
     shader.uniforms.uGlowIntensity = shared.uGlowIntensity
     shader.uniforms.uMoodEmissiveBoost = shared.uMoodEmissiveBoost
-
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -1637,6 +1738,7 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
   prefetchSkinRef,
   onAutoDowngradeQuality,
   softwareRenderer = false,
+  downloadingSkin,
   onSoftwareRendererDetected,
 }) => {
   const containerRef = React.useRef<HTMLDivElement | null>(null)
@@ -1655,6 +1757,7 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
     uFinishMode: { value: finishToInt(config.finish) },
     uGlowIntensity: { value: skin.studio.supportsGlow ? config.glowIntensity : 1.0 },
     uMoodEmissiveBoost: { value: MOOD_PRESETS[mood].emissiveBoost },
+    uVehicleLightsOn: { value: moodVehicleLightsOn(mood) },
     uTime: { value: 0 },
   })
 
@@ -1679,6 +1782,7 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
   const onPlaceCarRef = React.useRef<((spawn: [number, number, number]) => void) | undefined>(onPlaceCar)
   const onAutoDowngradeRef = React.useRef<(() => void) | undefined>(onAutoDowngradeQuality)
   const softwareRendererRef = React.useRef<boolean>(softwareRenderer)
+  const downloadingSkinRef = React.useRef(downloadingSkin)
   const onSoftwareDetectedRef = React.useRef<(() => void) | undefined>(onSoftwareRendererDetected)
 
   const runtimeHandlesRef = React.useRef<{
@@ -1694,6 +1798,10 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
   React.useEffect(() => {
     onAutoDowngradeRef.current = onAutoDowngradeQuality
   }, [onAutoDowngradeQuality])
+
+  React.useEffect(() => {
+    downloadingSkinRef.current = downloadingSkin
+  }, [downloadingSkin])
 
   React.useEffect(() => {
     onSoftwareDetectedRef.current = onSoftwareRendererDetected
@@ -2380,6 +2488,7 @@ varying vec3 vWaterWorldNrm;`
       waterMat.color.set(m.waterColor)
       renderer.toneMappingExposure = customLighting?.exposure ?? m.exposure
       sharedUniformsRef.current.uMoodEmissiveBoost.value = m.emissiveBoost
+      sharedUniformsRef.current.uVehicleLightsOn.value = moodVehicleLightsOn(nextMood)
       wakeRenderLoop()
     }
 
@@ -2854,6 +2963,7 @@ varying vec3 vWaterWorldNrm;`
 
           const skinMat = buildTrackmaniaPbrMaterial(
             `${targetSkin.id}_Skin`,
+            targetSkin.id,
             targetSkin.parts.skin,
             skinTex,
             shared,
@@ -2870,6 +2980,7 @@ varying vec3 vWaterWorldNrm;`
           if (targetSkin.parts.details && detailsTex) {
             detailsMat = buildTrackmaniaPbrMaterial(
               `${targetSkin.id}_Details`,
+              targetSkin.id,
               targetSkin.parts.details,
               detailsTex,
               shared,
@@ -2902,6 +3013,7 @@ varying vec3 vWaterWorldNrm;`
               if (targetSkin.parts.wheels && wheelsTex) {
                 const wheelMat = buildTrackmaniaPbrMaterial(
                   `${targetSkin.id}_${mesh.name}`,
+                  targetSkin.id,
                   targetSkin.parts.wheels,
                   wheelsTex,
                   shared,
@@ -3232,7 +3344,10 @@ varying vec3 vWaterWorldNrm;`
       prevTime = now
 
       // Runtime FPS auto-downgrade watchdog on 'high' tier + masked software-WebGL detector (<7.4 FPS on 'lite')
-      if (!isSceneLoading && rawDtSec > 0 && rawDtSec < 2.0) {
+      if (downloadingSkinRef.current) {
+        // DDS encoding stalls the main thread independently of GPU performance.
+        resetFpsWatchdog(4)
+      } else if (!isSceneLoading && rawDtSec > 0 && rawDtSec < 2.0) {
         if (fpsWarmupFrames > 0) {
           fpsWarmupFrames--
         } else if (!autoDowngradeTriggered && currentTier === 'high') {

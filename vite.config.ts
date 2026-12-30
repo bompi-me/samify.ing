@@ -5,6 +5,9 @@ import { cloudflare } from '@cloudflare/vite-plugin'
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), cloudflare()],
+  optimizeDeps: {
+    exclude: ['@jsquash/webp'],
+  },
   build: {
     rollupOptions: {
       output: {

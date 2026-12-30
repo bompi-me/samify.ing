@@ -7,6 +7,7 @@ import {
   type FinishMode,
   type GlassEmissiveMode,
   type PartEmissiveMode,
+  type PartEmissiveTrigger,
   type ProjectionMode,
   type SecondaryZoneCapability,
   type SecondaryZoneMode,
@@ -59,6 +60,10 @@ const VALID_PART_EMISSIVE_MODES: ReadonlySet<PartEmissiveMode> = new Set([
   'tint',
   'authored',
   'hybrid',
+])
+const VALID_PART_EMISSIVE_TRIGGERS: ReadonlySet<PartEmissiveTrigger> = new Set([
+  'authored',
+  'brake',
 ])
 const VALID_GLASS_EMISSIVE_MODES: ReadonlySet<GlassEmissiveMode> = new Set([
   'none',
@@ -477,6 +482,17 @@ function validateAndRewritePbrPart(
     throw new Error(`Invalid emissiveMode at '${fieldPath}.emissiveMode'.`)
   }
 
+  let emissiveTrigger: PartEmissiveTrigger | undefined
+  if (raw.emissiveTrigger !== undefined) {
+    if (
+      typeof raw.emissiveTrigger !== 'string' ||
+      !VALID_PART_EMISSIVE_TRIGGERS.has(raw.emissiveTrigger as PartEmissiveTrigger)
+    ) {
+      throw new Error(`Invalid emissiveTrigger at '${fieldPath}.emissiveTrigger'.`)
+    }
+    emissiveTrigger = raw.emissiveTrigger as PartEmissiveTrigger
+  }
+
   const part: SkinPbrPartManifest = {
     baseUrl,
     ...(pbrUrl ? { pbrUrl } : {}),
@@ -497,6 +513,7 @@ function validateAndRewritePbrPart(
     secondaryPaintable: raw.secondaryPaintable,
     finishApplies: raw.finishApplies,
     emissiveMode: raw.emissiveMode as PartEmissiveMode,
+    ...(emissiveTrigger ? { emissiveTrigger } : {}),
   }
 
 

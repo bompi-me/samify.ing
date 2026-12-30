@@ -9,6 +9,14 @@ import {
   type SkinPbrPartManifest,
 } from '../../shared/skins'
 import { extractZipEntry, parseZipEntries, type ZipEntryMeta } from '../../shared/zip'
+import {
+  decodePngRgba,
+  downsampleEmissiveRgba2x,
+  encodeWebpRgba,
+  resizeRgbaStandard,
+  sanitizeAndResizeIlluminationRgba,
+  type RawRgbaImage,
+} from './rawImageCodec'
 
 export type SimpleGlowStyle = 'tint' | 'authored'
 
@@ -224,113 +232,108 @@ function readPngDimensions(bytes: Uint8Array, label: string): PngDimensions {
   return { width, height }
 }
 
-function toPngBlob(bytes: Uint8Array): Blob {
+function parseHexRgb(hex: string): [number, number, number] {
+  const clean = hex.replace(/^#/, '').trim()
+  if (clean.length === 3) {
+    return [
+      parseInt(clean[0] + clean[0], 16) || 0,
+      parseInt(clean[1] + clean[1], 16) || 0,
+      parseInt(clean[2] + clean[2], 16) || 0,
+    ]
+  }
+  return [
+    parseInt(clean.slice(0, 2), 16) || 0,
+    parseInt(clean.slice(2, 4), 16) || 0,
+    parseInt(clean.slice(4, 6), 16) || 0,
+  ]
+}
+
+function hasNonOpaqueAlpha(rgba: Uint8Array): boolean {
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] < 255) return true
+  }
+  return false
+}
+
+function compositeOverBackdropOpaque(rgba: Uint8Array, backdropHex = '#000000'): Uint8Array {
+  const [br, bg, bb] = parseHexRgb(backdropHex)
+  const out = new Uint8Array(rgba.length)
+  for (let i = 0; i < rgba.length; i += 4) {
+    const a = rgba[i + 3] / 255
+    const invA = 1 - a
+    out[i] = Math.min(255, Math.max(0, Math.round(rgba[i] * a + br * invA)))
+    out[i + 1] = Math.min(255, Math.max(0, Math.round(rgba[i + 1] * a + bg * invA)))
+    out[i + 2] = Math.min(255, Math.max(0, Math.round(rgba[i + 2] * a + bb * invA)))
+    out[i + 3] = 255
+  }
+  return out
+}
+
+function toWebpBlob(bytes: Uint8Array): Blob {
   const copy = new Uint8Array(bytes.byteLength)
   copy.set(bytes)
-  return new Blob([copy], { type: 'image/png' })
+  return new Blob([copy], { type: 'image/webp' })
 }
 
-function canvasToWebpBlob(canvas: HTMLCanvasElement, quality = WEBP_QUALITY): Promise<Blob> {
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) {
-          reject(new Error('Browser failed to encode WebP preview texture.'))
-          return
-        }
-        resolve(blob)
-      },
-      'image/webp',
-      quality
-    )
-  })
-}
-
-function createCanvas2d(
-  size: number,
-  options: { opaque: boolean; willReadFrequently?: boolean }
-): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
-  const canvas = document.createElement('canvas')
-  canvas.width = size
-  canvas.height = size
-  const ctx =
-    canvas.getContext('2d', {
-      alpha: !options.opaque,
-      willReadFrequently: options.willReadFrequently ?? false,
-    }) ?? canvas.getContext('2d')
-
-  if (!ctx) {
-    throw new Error('Could not initialize 2D canvas context for texture preparation.')
-  }
-  return { canvas, ctx }
-}
-
-async function decodeZipPngBitmap(buffer: ArrayBuffer, entry: ZipEntryMeta): Promise<ImageBitmap> {
+async function decodeZipPngRgba(buffer: ArrayBuffer, entry: ZipEntryMeta): Promise<RawRgbaImage> {
   const pngBytes = await extractZipEntry(buffer, entry)
   readPngDimensions(pngBytes, entry.baseName)
-  return createImageBitmap(toPngBlob(pngBytes))
+  return decodePngRgba(pngBytes)
+}
+
+async function encodeWebpPairFromRgba(
+  rgba2k: Uint8Array,
+  rgba1k: Uint8Array,
+  lossless: boolean
+): Promise<{ blob2k: Blob; blob1k: Blob }> {
+  const [bytes2k, bytes1k] = await Promise.all([
+    encodeWebpRgba(rgba2k, SIZE_2K, SIZE_2K, { lossless, quality: WEBP_QUALITY }),
+    encodeWebpRgba(rgba1k, SIZE_1K, SIZE_1K, { lossless, quality: WEBP_QUALITY }),
+  ])
+  return { blob2k: toWebpBlob(bytes2k), blob1k: toWebpBlob(bytes1k) }
 }
 
 async function renderResizedWebpPair(
   buffer: ArrayBuffer,
   entry: ZipEntryMeta,
-  options: { opaque: boolean; backdropHex?: string }
+  options: { opaque: boolean; backdropHex?: string; illumination?: boolean }
 ): Promise<{ blob2k: Blob; blob1k: Blob }> {
-  const bitmap = await decodeZipPngBitmap(buffer, entry)
-  try {
-    const { canvas: c2k, ctx: ctx2k } = createCanvas2d(SIZE_2K, { opaque: options.opaque })
-    if (options.opaque) {
-      ctx2k.fillStyle = options.backdropHex ?? '#000000'
-      ctx2k.fillRect(0, 0, SIZE_2K, SIZE_2K)
-    } else {
-      ctx2k.clearRect(0, 0, SIZE_2K, SIZE_2K)
-    }
-    ctx2k.imageSmoothingEnabled = true
-    ctx2k.imageSmoothingQuality = 'high'
-    ctx2k.drawImage(bitmap, 0, 0, SIZE_2K, SIZE_2K)
+  const decoded = await decodeZipPngRgba(buffer, entry)
 
-    const { canvas: c1k, ctx: ctx1k } = createCanvas2d(SIZE_1K, { opaque: options.opaque })
-    if (options.opaque) {
-      ctx1k.fillStyle = options.backdropHex ?? '#000000'
-      ctx1k.fillRect(0, 0, SIZE_1K, SIZE_1K)
-    } else {
-      ctx1k.clearRect(0, 0, SIZE_1K, SIZE_1K)
-    }
-    ctx1k.imageSmoothingEnabled = true
-    ctx1k.imageSmoothingQuality = 'high'
-    ctx1k.drawImage(c2k, 0, 0, SIZE_1K, SIZE_1K)
-
-    const [blob2k, blob1k] = await Promise.all([canvasToWebpBlob(c2k), canvasToWebpBlob(c1k)])
-    c2k.width = 0
-    c1k.width = 0
-    return { blob2k, blob1k }
-  } finally {
-    bitmap.close()
+  if (options.illumination) {
+    const rgba2k = sanitizeAndResizeIlluminationRgba(
+      decoded.data,
+      decoded.width,
+      decoded.height,
+      SIZE_2K
+    )
+    const rgba1k = downsampleEmissiveRgba2x(rgba2k, SIZE_2K)
+    return encodeWebpPairFromRgba(rgba2k, rgba1k, true)
   }
+
+  const baseData =
+    options.opaque && hasNonOpaqueAlpha(decoded.data)
+      ? compositeOverBackdropOpaque(decoded.data, options.backdropHex ?? '#000000')
+      : decoded.data
+  const rgba2k = resizeRgbaStandard(baseData, decoded.width, decoded.height, SIZE_2K, SIZE_2K)
+  const rgba1k = resizeRgbaStandard(rgba2k, SIZE_2K, SIZE_2K, SIZE_1K, SIZE_1K)
+  const lossless = !options.opaque && (hasNonOpaqueAlpha(rgba2k) || hasNonOpaqueAlpha(rgba1k))
+  return encodeWebpPairFromRgba(rgba2k, rgba1k, lossless)
 }
 
 async function extract2kLuminanceChannel(
   buffer: ArrayBuffer,
-  entry: ZipEntryMeta,
-  scratch: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }
+  entry: ZipEntryMeta
 ): Promise<Uint8Array> {
-  const bitmap = await decodeZipPngBitmap(buffer, entry)
-  try {
-    const { ctx } = scratch
-    ctx.fillStyle = '#000000'
-    ctx.fillRect(0, 0, SIZE_2K, SIZE_2K)
-    ctx.imageSmoothingEnabled = true
-    ctx.imageSmoothingQuality = 'high'
-    ctx.drawImage(bitmap, 0, 0, SIZE_2K, SIZE_2K)
-  } finally {
-    bitmap.close()
-  }
-
-  const { data } = scratch.ctx.getImageData(0, 0, SIZE_2K, SIZE_2K)
+  const decoded = await decodeZipPngRgba(buffer, entry)
+  const baseData = hasNonOpaqueAlpha(decoded.data)
+    ? compositeOverBackdropOpaque(decoded.data, '#000000')
+    : decoded.data
+  const rgba2k = resizeRgbaStandard(baseData, decoded.width, decoded.height, SIZE_2K, SIZE_2K)
   const pixelCount = SIZE_2K * SIZE_2K
   const out = new Uint8Array(pixelCount)
   for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
-    out[p] = (data[i] * 54 + data[i + 1] * 183 + data[i + 2] * 19 + 128) >> 8
+    out[p] = (rgba2k[i] * 54 + rgba2k[i + 1] * 183 + rgba2k[i + 2] * 19 + 128) >> 8
   }
   return out
 }
@@ -341,30 +344,18 @@ async function packTwoChannelOpaqueWebpPair(
   gChannel: Uint8Array | null,
   gDefault: number
 ): Promise<{ blob2k: Blob; blob1k: Blob }> {
-  const { canvas: c2k, ctx: ctx2k } = createCanvas2d(SIZE_2K, { opaque: true })
-  const imgData = ctx2k.createImageData(SIZE_2K, SIZE_2K)
-  const dst = imgData.data
   const pixelCount = SIZE_2K * SIZE_2K
+  const rgba2k = new Uint8Array(pixelCount * 4)
 
   for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
-    dst[i] = rChannel ? rChannel[p] : rDefault
-    dst[i + 1] = gChannel ? gChannel[p] : gDefault
-    dst[i + 2] = 0
-    dst[i + 3] = 255
+    rgba2k[i] = rChannel ? rChannel[p] : rDefault
+    rgba2k[i + 1] = gChannel ? gChannel[p] : gDefault
+    rgba2k[i + 2] = 0
+    rgba2k[i + 3] = 255
   }
-  ctx2k.putImageData(imgData, 0, 0)
 
-  const { canvas: c1k, ctx: ctx1k } = createCanvas2d(SIZE_1K, { opaque: true })
-  ctx1k.fillStyle = '#000000'
-  ctx1k.fillRect(0, 0, SIZE_1K, SIZE_1K)
-  ctx1k.imageSmoothingEnabled = true
-  ctx1k.imageSmoothingQuality = 'high'
-  ctx1k.drawImage(c2k, 0, 0, SIZE_1K, SIZE_1K)
-
-  const [blob2k, blob1k] = await Promise.all([canvasToWebpBlob(c2k), canvasToWebpBlob(c1k)])
-  c2k.width = 0
-  c1k.width = 0
-  return { blob2k, blob1k }
+  const rgba1k = resizeRgbaStandard(rgba2k, SIZE_2K, SIZE_2K, SIZE_1K, SIZE_1K)
+  return encodeWebpPairFromRgba(rgba2k, rgba1k, false)
 }
 
 /**
@@ -608,20 +599,6 @@ export async function compileSkinZipAssets(
     previewBlobUrls.clear()
   }
 
-  let lumaScratch: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null = null
-  const getLumaScratch = () => {
-    if (!lumaScratch) {
-      lumaScratch = createCanvas2d(SIZE_2K, { opaque: true, willReadFrequently: true })
-    }
-    return lumaScratch
-  }
-  const disposeLumaScratch = () => {
-    if (lumaScratch) {
-      lumaScratch.canvas.width = 0
-      lumaScratch = null
-    }
-  }
-
   try {
     const compilePbrPart = async (
       prefix: 'Skin' | 'Details' | 'Wheels',
@@ -658,10 +635,10 @@ export async function compileSkinZipAssets(
       if (hasColorOrSecondary) {
         onProgress?.(`Packing ${prefix} masks…`)
         const rLuma = partEntries.colorMask
-          ? await extract2kLuminanceChannel(buffer, partEntries.colorMask, getLumaScratch())
+          ? await extract2kLuminanceChannel(buffer, partEntries.colorMask)
           : null
         const gLuma = partEntries.secondaryMask
-          ? await extract2kLuminanceChannel(buffer, partEntries.secondaryMask, getLumaScratch())
+          ? await extract2kLuminanceChannel(buffer, partEntries.secondaryMask)
           : null
         const rDefault = flags.isSkinPart ? 255 : 0
         colorMaskFile = `${prefix}_ColorMask.webp`
@@ -672,10 +649,10 @@ export async function compileSkinZipAssets(
       if (partEntries.coatR || partEntries.ao) {
         onProgress?.(`Packing ${prefix} coat & AO…`)
         const coatLuma = partEntries.coatR
-          ? await extract2kLuminanceChannel(buffer, partEntries.coatR, getLumaScratch())
+          ? await extract2kLuminanceChannel(buffer, partEntries.coatR)
           : null
         const aoLuma = partEntries.ao
-          ? await extract2kLuminanceChannel(buffer, partEntries.ao, getLumaScratch())
+          ? await extract2kLuminanceChannel(buffer, partEntries.ao)
           : null
         coatAoFile = `${prefix}_CoatAO.webp`
         registerPair(coatAoFile, await packTwoChannelOpaqueWebpPair(coatLuma, 38, aoLuma, 255))
@@ -685,7 +662,13 @@ export async function compileSkinZipAssets(
       if (partEntries.emissive) {
         onProgress?.(`Preparing ${prefix} glow…`)
         emissiveFile = `${prefix}_I.webp`
-        registerPair(emissiveFile, await renderResizedWebpPair(buffer, partEntries.emissive, { opaque: false }))
+        registerPair(
+          emissiveFile,
+          await renderResizedWebpPair(buffer, partEntries.emissive, {
+            opaque: false,
+            illumination: true,
+          })
+        )
       }
 
       let normalFile: string | undefined
@@ -805,7 +788,13 @@ export async function compileSkinZipAssets(
       if (layers.glass_i) {
         onProgress?.('Preparing Glass glow…')
         glassEmissiveFile = 'Glass_I.webp'
-        registerPair(glassEmissiveFile, await renderResizedWebpPair(buffer, layers.glass_i, { opaque: false }))
+        registerPair(
+          glassEmissiveFile,
+          await renderResizedWebpPair(buffer, layers.glass_i, {
+            opaque: false,
+            illumination: true,
+          })
+        )
       }
 
       const buildGlass = (resolveUrl: (f: string) => string): SkinGlassPartManifest => ({
@@ -819,8 +808,6 @@ export async function compileSkinZipAssets(
         server: buildGlass((f) => `/api/skins/${slug}/textures/${f}`),
       }
     }
-
-    disposeLumaScratch()
 
     const hasGlow = Boolean(
       layers.skin_i ||
@@ -923,7 +910,6 @@ export async function compileSkinZipAssets(
       revokePreviewUrls,
     }
   } catch (err) {
-    disposeLumaScratch()
     revokePreviewUrls()
     throw err
   }
