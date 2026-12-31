@@ -9,7 +9,7 @@ import {
   encodeNormalBc5DdsWithMips,
   alignTopoWingTrigger,
 } from './dds'
-import { nameError, nameMask, stampName, supportsDriverName } from './driverName'
+import { nameError, nameMask, onNamePlate, stampName, supportsDriverName } from './driverName'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
@@ -371,7 +371,8 @@ function buildPartEmissiveDds(
   paintMask: Float32Array,
   hasDedicatedColorMask: boolean,
   isStaticPart = false,
-  emissiveTrigger: PartEmissiveTrigger = 'authored'
+  emissiveTrigger: PartEmissiveTrigger = 'authored',
+  topoName = false
 ): Uint8Array {
   const pixelCount = size * size
   const outRgba = new Uint8Array(pixelCount * 4)
@@ -402,7 +403,8 @@ function buildPartEmissiveDds(
 
     const rawMask = paintMask[p]
     // Include feathered contour edges below 97. Paint coverage must never override higher light codes.
-    const brakeContour = emissiveTrigger === 'brake' && ea <= 110
+    const brakeContour = (emissiveTrigger === 'brake' && ea <= 110) ||
+      (topoName && onNamePlate(p % size, Math.floor(p / size), size))
     const outAlpha = brakeContour ? 3 : ea
     const intensity = brakeContour ? glowScale * BRAKE_CONTOUR_GAIN : glowScale
 
@@ -590,9 +592,10 @@ async function compilePbrPartDdsFiles(
 
   const lettering = prefix === 'Details' && config.driverName && supportsDriverName(skin)
     ? nameMask(config.driverName) : null
+  const topoName = !!lettering && skin.id === 'ltw-topo'
   if (lettering) {
-    stampName(baseRgba, size, lettering, 'base')
-    if (colorMaskRgba) stampName(colorMaskRgba, size, lettering, 'paint')
+    stampName(baseRgba, size, lettering, 'base', topoName)
+    if (colorMaskRgba) stampName(colorMaskRgba, size, lettering, 'paint', topoName)
   }
 
   const defaultR = Math.round(Math.max(0, Math.min(1, part.defaultRoughness ?? 0.42)) * 255)
@@ -810,8 +813,10 @@ async function compilePbrPartDdsFiles(
         finLinG = finLinG + (paintLinG - finLinG) * effGMask
         finLinB = finLinB + (paintLinB - finLinB) * effGMask
 
-        if (contours && contours[i + 3] <= 110) {
-          const ink = TOPO_CONTOUR_WHITE * gMask * (contours[i] / 255)
+        const contour = contours && contours[i + 3] <= 110 ? contours[i] / 255
+          : topoName && onNamePlate(x, y, size) ? gMask : 0
+        if (contour > 0) {
+          const ink = TOPO_CONTOUR_WHITE * gMask * contour
           finLinR += (1 - finLinR) * ink
           finLinG += (1 - finLinG) * ink
           finLinB += (1 - finLinB) * ink
@@ -894,7 +899,7 @@ async function compilePbrPartDdsFiles(
     onProgress?.(`Encoding ${prefix} glow…`)
     await yieldToUi()
     const emissiveRgba = contours ?? await reader.readIlluminationRgba(resolveUrl(part.emissiveUrl)!, size)
-    if (lettering && skin.tier === 'standard') stampName(emissiveRgba, size, lettering, 'glow')
+    if (lettering) stampName(emissiveRgba, size, lettering, 'glow', topoName)
     const trigger = resolvePartEmissiveTrigger(skin.id, prefix, part)
     if (topoBody && trigger === 'brake') alignTopoWingTrigger(emissiveRgba, size)
     entries.push({
@@ -908,7 +913,8 @@ async function compilePbrPartDdsFiles(
         paintMask,
         hasDedicatedColorMask,
         !part.paintable,
-        trigger
+        trigger,
+        topoName
       ),
     })
   }

@@ -661,7 +661,7 @@ function buildTrackmaniaPbrMaterial(
   const emissiveTriggerBrake =
     resolvePartEmissiveTrigger(skinId, partPrefix, spec) === 'brake'
 
-  mat.customProgramCacheKey = () => 'tm-pbr-manifest-v13'
+  mat.customProgramCacheKey = () => 'tm-pbr-manifest-v14'
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPbrTex = { value: textures.pbr }
@@ -683,6 +683,7 @@ function buildTrackmaniaPbrMaterial(
     shader.uniforms.uNameMask = shared.uNameMask
     shader.uniforms.uNameEnabled = partPrefix === 'Details' ? shared.uNameEnabled : { value: 0 }
     shader.uniforms.uTopoBody = { value: skinId === 'ltw-topo' && partPrefix === 'Skin' ? 1 : 0 }
+    shader.uniforms.uTopoDetails = { value: skinId === 'ltw-topo' && partPrefix === 'Details' ? 1 : 0 }
 
     shader.uniforms.uColor1Srgb = shared.uColor1Srgb
     shader.uniforms.uColor2Srgb = shared.uColor2Srgb
@@ -744,6 +745,7 @@ function buildTrackmaniaPbrMaterial(
         uniform sampler2D uNameMask;
         uniform float uNameEnabled;
         uniform float uTopoBody;
+        uniform float uTopoDetails;
         varying vec3 vCarPos;
         varying vec2 vTmUv;
 
@@ -761,16 +763,19 @@ function buildTrackmaniaPbrMaterial(
 
         vec2 nameUv = (vTmUv * 4096.0 - vec2(${plate.x}.0, ${plate.y}.0)) / vec2(${plate.width}.0, ${plate.height}.0);
         bool onPlate = uNameEnabled > 0.5 && all(greaterThanEqual(nameUv, vec2(0.0))) && all(lessThan(nameUv, vec2(1.0)));
+        bool topoName = onPlate && uTopoDetails > 0.5;
         vec2 inkUv = vec2(${plate.inkX}.5, ${plate.inkY}.5) / 4096.0;
         vec2 nameDx = dFdx(nameUv);
         vec2 nameDy = dFdy(nameUv);
         float coverage = 0.0;
         if (onPlate) {
           coverage = textureGrad(uNameMask, nameUv, nameDx, nameDy).r;
-          vec4 ink = texelFetch(map, ivec2(inkUv * vec2(textureSize(map, 0))), 0);
+          vec4 ink = topoName ? vec4(1.0) : texelFetch(map, ivec2(inkUv * vec2(textureSize(map, 0))), 0);
           vec3 base = mix(vec3(49.0 / 255.0), sRGBTransferOETF(ink).rgb, coverage);
           diffuseColor.rgb = sRGBTransferEOTF(vec4(base, 1.0)).rgb;
-          if (uUseColorMask > 0.5) {
+          if (topoName) {
+            tmColorMask = vec4(coverage, 0.0, 0.0, 1.0);
+          } else if (uUseColorMask > 0.5) {
             tmColorMask = texelFetch(uColorMaskTex, ivec2(inkUv * vec2(textureSize(uColorMaskTex, 0))), 0) * coverage;
           }
         }
@@ -849,11 +854,13 @@ function buildTrackmaniaPbrMaterial(
         tmFinalAlbedo = mix(tmFinalAlbedo, tmEffSecLin, tmEffSecMask);
         tmFinalAlbedo = mix(tmFinalAlbedo, tmPaintLin, tmEffGradMask);
         vec4 tmEm = texture2D(uEmissiveTex, vTmUv);
-        if (onPlate) {
+        if (topoName) {
+          tmEm = vec4(vec3(coverage), 3.0 / 255.0);
+        } else if (onPlate) {
           tmEm = texelFetch(uEmissiveTex, ivec2(inkUv * vec2(textureSize(uEmissiveTex, 0))), 0);
           tmEm.rgb *= coverage;
         }
-        if (uTopoBody > 0.5 && tmEm.a <= 110.5 / 255.0) {
+        if (topoName || (uTopoBody > 0.5 && tmEm.a <= 110.5 / 255.0)) {
           tmFinalAlbedo = mix(tmFinalAlbedo, vec3(1.0), ${TOPO_CONTOUR_WHITE} * tmGradMask * tmEm.r);
         }
         tmFinalAlbedo = mix(tmFinalAlbedo, diffuseColor.rgb, tmPreserveMask);
@@ -909,7 +916,7 @@ function buildTrackmaniaPbrMaterial(
           if (onPlate) trigA = tmEm.a;
           bool topoWing = uTopoBody > 0.5 && vTmUv.x >= 0.075 && vTmUv.x < 0.35
             && vTmUv.y >= 0.87 && vTmUv.y < 0.9 && trigA >= 149.5 / 255.0 && trigA <= 160.5 / 255.0;
-          bool brakeContour = uEmissiveTriggerBrake > 0.5 && trigA > 0.002 && (trigA <= 110.5 / 255.0 || topoWing);
+          bool brakeContour = topoName || (uEmissiveTriggerBrake > 0.5 && trigA > 0.002 && (trigA <= 110.5 / 255.0 || topoWing));
           if (brakeContour) {
             trigA = 3.0 / 255.0;
           }
@@ -947,7 +954,7 @@ function buildTrackmaniaPbrMaterial(
           vec3 tmTintCol = uIsSolid > 0.5
             ? tmSrgbToLinear(uColor1Srgb)
             : tmSrgbToLinear(mix(uColor1Srgb, uColor2Srgb, clamp(tmT * 0.85 + 0.15, 0.0, 1.0)));
-          bool topoContour = uTopoBody > 0.5 && brakeContour;
+          bool topoContour = topoName || (uTopoBody > 0.5 && brakeContour);
           // Show the contour's running light in dusk/night previews, separately from brake gain.
           if (topoContour) tmEmStrength = tmEmLuma * 0.38 * uVehicleLightsOn;
           tmTintCol = mix(tmTintCol, vec3(1.0), brakeContour && !topoContour ? 0.0 : 0.16) * tmEmStrength;

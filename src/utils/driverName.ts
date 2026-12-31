@@ -38,6 +38,12 @@ export function nameError(name: string) {
 // Details UVs in the artist’s 4096 px layout. Text runs down the texture.
 export const plate = { x: 1452, y: 2950, width: 48, height: 208, inkX: 1475, inkY: 2980 }
 
+export function onNamePlate(x: number, y: number, size: number) {
+  const scale = 4096 / size
+  return x * scale >= plate.x && x * scale < plate.x + plate.width &&
+    y * scale >= plate.y && y * scale < plate.y + plate.height
+}
+
 export function nameMask(name: string) {
   if (!name || nameError(name)) return null
   const mask = new Uint8Array(plate.width * plate.height)
@@ -64,10 +70,15 @@ export function nameMask(name: string) {
   return mask
 }
 
-export function stampName(data: Uint8Array, size: number, mask: Uint8Array, layer: 'base' | 'paint' | 'glow') {
+// Match the white albedo and red paint mask of a fully covered Topo contour.
+const contourInk = { base: [255, 255, 255], paint: [255, 0, 0], glow: [255, 255, 255, 3] }
+
+export function stampName(
+  data: Uint8Array, size: number, mask: Uint8Array, layer: 'base' | 'paint' | 'glow', topo = false
+) {
   const step = 4096 / size
   const offset = (x: number, y: number) => 4 * (Math.floor(y / step) * size + Math.floor(x / step))
-  const ink = data.slice(offset(plate.inkX, plate.inkY), offset(plate.inkX, plate.inkY) + 4)
+  const ink = topo ? contourInk[layer] : data.slice(offset(plate.inkX, plate.inkY), offset(plate.inkX, plate.inkY) + 4)
   const background = layer === 'base' ? 49 : 0
   for (let y = 0; y < plate.height; y += step) {
     for (let x = 0; x < plate.width; x += step) {
