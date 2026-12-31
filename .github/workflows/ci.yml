@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Typecheck & Build
+    name: Test, Typecheck & Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,6 +30,16 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Test driver names and DDS textures
+        run: |
+          python -m pip install Pillow
+          node --experimental-strip-types --test src/utils/driverName.test.mjs
+          python src/utils/test_dds_alpha.py -v
 
       - name: Typecheck & build client + Worker
         run: npm run build
