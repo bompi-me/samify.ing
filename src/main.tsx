@@ -7,7 +7,6 @@ import '@fontsource/chakra-petch/700-italic.css'
 import '@fontsource-variable/figtree'
 import '@fontsource-variable/jetbrains-mono'
 import './style.css'
-import samifyingLogo from '../assets/Samifying.jpg'
 
 import {
   AlertTriangle,
@@ -861,7 +860,7 @@ function App() {
             : isSub
               ? 'TM_Subscriber'
               : 'TM_Viewer',
-        ...(isAdm ? { avatarUrl: samifyingLogo } : {}),
+        ...(isAdm ? { avatarUrl: '/Samifying.jpg' } : {}),
       },
       role: devViewMode,
       isSubscriber: isSub,
@@ -1000,7 +999,10 @@ function App() {
   const activeCredits = effectiveSession?.credits ?? exportStatus?.credits ?? 0
   const showDriverName = supportsDriverName(activeSkin)
   const driverName = config.driverName ?? ''
-  const driverNameError = showDriverName ? nameError(driverName) : ''
+  const driverNameError = React.useMemo(
+    () => showDriverName ? nameError(driverName) : '',
+    [showDriverName, driverName]
+  )
   const activeSkinIsStandard = isStandardSkin(activeSkin)
   const isConfigUnlocked = activeSkinIsStandard
     ? Boolean(effectiveSession?.authenticated && (isStaff || effectiveSession?.isSubscriber))
@@ -1477,7 +1479,7 @@ function App() {
             <div className="flex items-center justify-between gap-sm">
               <div className="flex items-center gap-sm">
                 <img
-                  src={samifyingLogo}
+                  src="/Samifying.jpg"
                   alt="Samifying"
                   className="h-11 w-11 shrink-0 rounded-sm border border-shiba-amber/40 object-cover"
                 />

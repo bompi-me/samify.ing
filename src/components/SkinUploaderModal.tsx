@@ -180,7 +180,7 @@ export const SkinUploaderModal: React.FC<SkinUploaderModalProps> = ({
       compiled.revokePreviewUrls()
 
       setProgressStep('Uploading…')
-      const formData = buildAdminSkinFormData(selectedFile, compiled)
+      const formData = buildAdminSkinFormData(compiled)
       const response = await fetch('/api/admin/skins', {
         method: 'POST',
         body: formData,

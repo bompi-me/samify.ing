@@ -1186,9 +1186,6 @@ class RawTextureReader {
     return sanitizeAndResizeIlluminationRgba(decoded.data, decoded.width, decoded.height, dstSize)
   }
 
-  dispose(): void {
-    // No GPU or DOM resources allocated.
-  }
 }
 
 interface UvSpatialGrid {
@@ -2142,132 +2139,127 @@ export async function exportTrackmaniaSkinZip(
   const error = supportsDriverName(skin) && nameError(config.driverName ?? '')
   if (error) throw new Error(error)
   const reader = new RawTextureReader()
-  try {
-    onProgress?.('Preparing 3D UV map…')
-    const spatialMaps =
-      skin.tier === 'standard' ? null : await getCarUvSpatialMaps(skin.modelUrl)
+  onProgress?.('Preparing 3D UV map…')
+  const spatialMaps =
+    skin.tier === 'standard' ? null : await getCarUvSpatialMaps(skin.modelUrl)
 
-    const zipFiles: ZipBuildInput[] = []
+  const zipFiles: ZipBuildInput[] = []
 
-    const skinEntries = await compilePbrPartDdsFiles(
-      'Skin',
-      skin.parts.skin,
+  const skinEntries = await compilePbrPartDdsFiles(
+    'Skin',
+    skin.parts.skin,
+    skin,
+    config,
+    reader,
+    spatialMaps?.skin ?? null,
+    onProgress
+  )
+  zipFiles.push(...skinEntries)
+
+  if (skin.parts.details) {
+    const detailsEntries = await compilePbrPartDdsFiles(
+      'Details',
+      skin.parts.details,
       skin,
       config,
       reader,
-      spatialMaps?.skin ?? null,
+      spatialMaps?.details ?? null,
       onProgress
     )
-    zipFiles.push(...skinEntries)
-
-    if (skin.parts.details) {
-      const detailsEntries = await compilePbrPartDdsFiles(
-        'Details',
-        skin.parts.details,
-        skin,
-        config,
-        reader,
-        spatialMaps?.details ?? null,
-        onProgress
-      )
-      zipFiles.push(...detailsEntries)
-    }
-
-    if (skin.parts.wheels) {
-      const wheelsEntries = await compilePbrPartDdsFiles(
-        'Wheels',
-        skin.parts.wheels,
-        skin,
-        config,
-        reader,
-        null,
-        onProgress
-      )
-      zipFiles.push(...wheelsEntries)
-    }
-
-    if (skin.parts.glass) {
-      const glassEntries = await compileGlassPartDdsFiles(
-        skin.parts.glass,
-        config,
-        reader,
-        onProgress
-      )
-      zipFiles.push(...glassEntries)
-    }
-
-    onProgress?.('Packing archive…')
-    await yieldToUi()
-
-    let iconAdded = false
-    if (skin.iconTgaWebpUrl) {
-      try {
-        const iconRgba = await reader.readTextureRgba(skin.iconTgaWebpUrl, 500)
-        zipFiles.push({
-          name: 'Icon.tga',
-          data: buildTgaFromRgba(iconRgba, 500, 500),
-        })
-        iconAdded = true
-      } catch {
-        iconAdded = false
-      }
-    }
-
-    if (!iconAdded) {
-      zipFiles.push({
-        name: 'Icon.dds',
-        data: buildIconDds(config),
-      })
-    }
-
-    if (skin.hornUrl) {
-      try {
-        const hornRes = await fetch(skin.hornUrl, { credentials: 'same-origin' })
-        if (hornRes.ok) {
-          const hornBuf = await hornRes.arrayBuffer()
-          zipFiles.push({
-            name: 'horn.wav',
-            data: new Uint8Array(hornBuf),
-          })
-        }
-      } catch {
-        // Proceed without horn.wav if offline
-      }
-    }
-
-    zipFiles.push({
-      name: 'optimizer_version.txt',
-      data: new TextEncoder().encode(OPTIMIZER_VERSION_TEXT),
-    })
-
-    const zipBytes = await buildZipArchive(zipFiles)
-
-    let fileName: string
-    if (skin.downloadFileName) {
-      fileName = skin.downloadFileName
-    } else {
-      const cleanSlug = skin.id.replace(/^local-/, '').replace(/[^a-z0-9-_]+/gi, '-')
-      const c1 = config.colors[0].replace('#', '').toUpperCase()
-      const c2 = config.colors[1].replace('#', '').toUpperCase()
-      const colorSuffix = config.mode === 'solid' ? c1 : `${c1}-${c2}`
-      fileName = `${cleanSlug}_${colorSuffix}.zip`
-    }
-
-    const copy = new Uint8Array(zipBytes.byteLength)
-    copy.set(zipBytes)
-    const blob = new Blob([copy], { type: 'application/zip' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = fileName
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 10000)
-
-    return fileName
-  } finally {
-    reader.dispose()
+    zipFiles.push(...detailsEntries)
   }
-}
 
+  if (skin.parts.wheels) {
+    const wheelsEntries = await compilePbrPartDdsFiles(
+      'Wheels',
+      skin.parts.wheels,
+      skin,
+      config,
+      reader,
+      null,
+      onProgress
+    )
+    zipFiles.push(...wheelsEntries)
+  }
+
+  if (skin.parts.glass) {
+    const glassEntries = await compileGlassPartDdsFiles(
+      skin.parts.glass,
+      config,
+      reader,
+      onProgress
+    )
+    zipFiles.push(...glassEntries)
+  }
+
+  onProgress?.('Packing archive…')
+  await yieldToUi()
+
+  let iconAdded = false
+  if (skin.iconTgaWebpUrl) {
+    try {
+      const iconRgba = await reader.readTextureRgba(skin.iconTgaWebpUrl, 500)
+      zipFiles.push({
+        name: 'Icon.tga',
+        data: buildTgaFromRgba(iconRgba, 500, 500),
+      })
+      iconAdded = true
+    } catch {
+      iconAdded = false
+    }
+  }
+
+  if (!iconAdded) {
+    zipFiles.push({
+      name: 'Icon.dds',
+      data: buildIconDds(config),
+    })
+  }
+
+  if (skin.hornUrl) {
+    try {
+      const hornRes = await fetch(skin.hornUrl, { credentials: 'same-origin' })
+      if (hornRes.ok) {
+        const hornBuf = await hornRes.arrayBuffer()
+        zipFiles.push({
+          name: 'horn.wav',
+          data: new Uint8Array(hornBuf),
+        })
+      }
+    } catch {
+      // Proceed without horn.wav if offline
+    }
+  }
+
+  zipFiles.push({
+    name: 'optimizer_version.txt',
+    data: new TextEncoder().encode(OPTIMIZER_VERSION_TEXT),
+  })
+
+  const zipBytes = await buildZipArchive(zipFiles)
+
+  let fileName: string
+  if (skin.downloadFileName) {
+    fileName = skin.downloadFileName
+  } else {
+    const cleanSlug = skin.id.replace(/^local-/, '').replace(/[^a-z0-9-_]+/gi, '-')
+    const c1 = config.colors[0].replace('#', '').toUpperCase()
+    const c2 = config.colors[1].replace('#', '').toUpperCase()
+    const colorSuffix = config.mode === 'solid' ? c1 : `${c1}-${c2}`
+    fileName = `${cleanSlug}_${colorSuffix}.zip`
+  }
+
+  const copy = new Uint8Array(zipBytes.byteLength)
+  copy.set(zipBytes)
+  const blob = new Blob([copy], { type: 'application/zip' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000)
+
+  return fileName
+}

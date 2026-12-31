@@ -895,16 +895,6 @@ export async function syncSubCycleCredits(
   }
 }
 
-export async function syncMonthlySubCredits(
-  db: D1Database | undefined,
-  twitchId: string,
-  isSubscriber: boolean,
-  subTier: string | null | undefined,
-  login?: string
-): Promise<void> {
-  await syncSubCycleCredits(db, twitchId, isSubscriber, subTier, login)
-}
-
 export async function readCreditBalance(
   db: D1Database | undefined,
   twitchId: string,

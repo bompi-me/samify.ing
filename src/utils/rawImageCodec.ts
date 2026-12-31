@@ -1,5 +1,5 @@
 import decodeWebp, { init as initWebpDecode } from '@jsquash/webp/decode'
-import encodeWebp, { init as initWebpEncode } from '@jsquash/webp/encode'
+import encodeWebp from '@jsquash/webp/encode'
 
 export interface RawRgbaImage {
   width: number
@@ -43,11 +43,6 @@ function linearToSrgbByte(lin: number): number {
 /** Allows non-browser runtimes (e.g. Node tests) to supply a precompiled WebAssembly.Module. */
 export async function initWebpDecodeModule(wasmModule: WebAssembly.Module): Promise<void> {
   await (initWebpDecode as unknown as (module: WebAssembly.Module) => Promise<void>)(wasmModule)
-}
-
-/** Allows non-browser runtimes (e.g. Node tests) to supply a precompiled WebAssembly.Module. */
-export async function initWebpEncodeModule(wasmModule: WebAssembly.Module): Promise<void> {
-  await (initWebpEncode as unknown as (module: WebAssembly.Module) => Promise<void>)(wasmModule)
 }
 
 function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {

@@ -1,5 +1,4 @@
 import React from 'react'
-import samifyingLogo from '../../assets/Samifying.jpg'
 import { ChamferFrame } from './ui/ChamferFrame'
 import { ShutterButton } from './ui/ShutterButton'
 
@@ -45,7 +44,7 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({ open, onClose }) => 
         {/* Picture + Header */}
         <div className="flex items-center gap-md rounded-md border border-white/10 bg-carbon-well p-md">
           <img
-            src={samifyingLogo}
+            src="/Samifying.jpg"
             alt="Samifying"
             className="h-14 w-14 shrink-0 rounded-sm border border-shiba-amber/40 object-cover"
           />

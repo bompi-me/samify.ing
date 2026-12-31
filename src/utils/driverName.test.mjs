@@ -4,12 +4,13 @@ import { nameError, nameMask, plate, stampName } from './driverName.ts'
 
 test('empty names preserve the original and invalid names cannot generate lettering', () => {
   assert.equal(nameError(''), '')
+  assert.equal(nameMask(''), null)
   for (const name of [
     '---', 'A B', 'A'.repeat(13), 'SH1T', 'F_U-C_K', 'SCHEISS', 'TM_FUUUCK',
     'ARSCHLOCH', 'HUR3NS0HN', 'HITLER', 'TM_ASS', 'WANKER', 'F1CK-D1CH',
   ]) {
     assert.ok(nameError(name), name)
-    assert.ok(!nameMask(name).some(Boolean), name)
+    assert.equal(nameMask(name), null, name)
   }
 })
 

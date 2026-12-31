@@ -919,10 +919,7 @@ export async function compileSkinZipAssets(
   * Builds the multipart `FormData` payload expected by `POST /api/admin/skins`.
   * Uploads only the compiled 2K/1K WebP textures (not the raw 50-100 MB source .zip) to stay well within R2 free-tier storage and Worker memory limits.
   */
-export function buildAdminSkinFormData(
-  _templateZipFile: File,
-  compiled: CompiledSkinAssets
-): FormData {
+export function buildAdminSkinFormData(compiled: CompiledSkinAssets): FormData {
   const formData = new FormData()
   formData.append('manifest', JSON.stringify(compiled.serverManifest))
 

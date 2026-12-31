@@ -28,7 +28,7 @@ export function nameError(name: string) {
   }
   const folded = name.replace(/[-_]/g, '').replace(/[013457]/g, c => substitutions[c])
   const squeezed = folded.replace(/(.)\1+/g, '$1')
-  if (words.exists(name) || words.exists(folded) || embedded.exists(folded) ||
+  if (words.exists(name) || (folded !== name && words.exists(folded)) || embedded.exists(folded) ||
       (squeezed !== folded && embedded.exists(squeezed))) {
     return 'Please choose another driver name.'
   }
@@ -39,8 +39,8 @@ export function nameError(name: string) {
 export const plate = { x: 1452, y: 2950, width: 48, height: 208, inkX: 1475, inkY: 2980 }
 
 export function nameMask(name: string) {
+  if (!name || nameError(name)) return null
   const mask = new Uint8Array(plate.width * plate.height)
-  if (!name || nameError(name)) return mask
   const glyphs = Array.from(name, c => atob(avega[c]))
   const width = glyphs.reduce((sum, g) => sum + g.length / 12 + 3, -3)
   const scale = Math.min(1, 180 / width)

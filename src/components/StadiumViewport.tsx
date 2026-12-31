@@ -1,5 +1,5 @@
 import React from 'react'
-import { nameError, nameMask, plate, supportsDriverName } from '../utils/driverName'
+import { nameMask, plate, supportsDriverName } from '../utils/driverName'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -1805,8 +1805,9 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
   const driverName = supportsDriverName(skin) ? config.driverName : undefined
   React.useEffect(() => {
     const u = sharedUniformsRef.current
-    if (!driverName || nameError(driverName)) return
-    const texture = new THREE.DataTexture(nameMask(driverName), plate.width, plate.height, THREE.RedFormat)
+    const mask = nameMask(driverName ?? '')
+    if (!mask) return
+    const texture = new THREE.DataTexture(mask, plate.width, plate.height, THREE.RedFormat)
     texture.magFilter = THREE.LinearFilter
     texture.minFilter = THREE.LinearMipmapLinearFilter
     texture.generateMipmaps = true
