@@ -1808,7 +1808,7 @@ function App() {
                 {showDriverName && (
                   <label className="flex flex-col gap-xs border-t border-white/10 pt-sm">
                     <span className="ds-label flex justify-between text-paddock-sand">
-                      Cockpit name <span>{driverName.length}/{NAME_LIMIT}</span>
+                      Rear name <span>{driverName.length}/{NAME_LIMIT}</span>
                     </span>
                     <input
                       className="w-full rounded-md border border-white/15 bg-black/20 px-3 py-2 text-sm text-paddock-chalk focus:border-shiba-gold"

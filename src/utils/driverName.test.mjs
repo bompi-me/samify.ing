@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { nameError, nameMask, plate, stampName } from './driverName.ts'
+import { nameError, nameMask, onNamePlate, plate, stampName } from './driverName.ts'
 
 test('empty names preserve the original and invalid names cannot generate lettering', () => {
   assert.equal(nameError(''), '')
@@ -23,12 +23,39 @@ test('ordinary player names with incidental matches remain valid', () => {
   }
 })
 
-test('short and wide names fit inside the cockpit with dark padding', () => {
+test('short and wide names fit on the rear panel with dark padding', () => {
   for (const name of ['I', 'LTW_42-X', 'W'.repeat(12)]) {
     const mask = nameMask(name)
     assert.ok(mask.some(Boolean))
     assert.ok(!mask.slice(0, plate.width * 12).some(Boolean))
     assert.ok(!mask.slice(-plate.width * 12).some(Boolean))
+  }
+})
+
+test('Topo letters use contour ink and brake alpha only inside the rear panel', () => {
+  const mask = nameMask('BOMPI')
+  const data = new Uint8Array(4096 * 4096 * 4)
+  for (const size of [2048, 4096]) {
+    const step = 4096 / size
+    const start = 4 * (plate.y / step * size + plate.x / step)
+    data[start - 1] = 157
+    stampName(data, size, mask, 'glow', true)
+    assert.equal(data[start - 1], 157)
+    assert.equal(onNamePlate(plate.x / step - 1, plate.y / step, size), false)
+    let brightest = 0
+    for (let y = plate.y / step; y < (plate.y + plate.height) / step; y++) {
+      for (let x = plate.x / step; x < (plate.x + plate.width) / step; x++) {
+        const i = 4 * (y * size + x)
+        assert.ok(onNamePlate(x, y, size))
+        assert.equal(data[i + 3], 3)
+        if (data[i] > data[brightest]) brightest = i
+      }
+    }
+    assert.equal(data[brightest], 255)
+    stampName(data, size, mask, 'base', true)
+    assert.deepEqual([...data.slice(brightest, brightest + 3)], [255, 255, 255])
+    stampName(data, size, mask, 'paint', true)
+    assert.deepEqual([...data.slice(brightest, brightest + 3)], [255, 0, 0])
   }
 })
 
