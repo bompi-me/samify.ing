@@ -1,4 +1,7 @@
 import {
+  DEFAULT_HARDCODED_STAFF,
+  HARDCODED_ADMIN_LOGINS,
+  isHardcodedAdminLogin,
   isSiteAccessMode,
   type AuthSessionResponse,
   type AuthUserSummary,
@@ -8,8 +11,6 @@ import {
   type UserRole,
 } from '../shared/skins'
 import { API_SECURITY_HEADERS, jsonResponse, type WorkerEnv } from './types'
-
-export const HARDCODED_ADMIN_LOGINS: ReadonlyArray<string> = ['samifying', 'bompi_me']
 
 const SESSION_COOKIE_NAME = 'samify_session'
 const OAUTH_STATE_COOKIE_NAME = 'samify_oauth_state'
@@ -162,12 +163,6 @@ function resolveTwitchConfig(env: WorkerEnv): ResolvedTwitchConfig | null {
   }
 }
 
-export function isHardcodedAdminLogin(twitchLogin?: string | null): boolean {
-  if (!twitchLogin) return false
-  const normalized = twitchLogin.trim().toLowerCase()
-  return HARDCODED_ADMIN_LOGINS.includes(normalized)
-}
-
 export function isTwitchUserAdmin(
   twitchUserId: string,
   env: WorkerEnv,
@@ -312,12 +307,7 @@ export async function setSiteAccessMode(
 export async function listStaffRoleMembers(
   db: D1Database | undefined
 ): Promise<StaffRoleMember[]> {
-  const members: StaffRoleMember[] = HARDCODED_ADMIN_LOGINS.map((login) => ({
-    twitchKey: `hardcoded:${login}`,
-    login,
-    role: 'admin',
-    hardcoded: true,
-  }))
+  const members = [...DEFAULT_HARDCODED_STAFF]
 
   if (!db) {
     return members
@@ -1175,30 +1165,23 @@ export async function runBroadcasterSubSync(env: WorkerEnv): Promise<{
   }
 
   const nowSeconds = Math.floor(Date.now() / 1000)
-  let accessToken = stored.accessToken
-  let refreshToken = stored.refreshToken
-  let tokenExp = stored.tokenExp
+  let auth = stored
+  const refreshBroadcaster = async () => {
+    const refreshed = await refreshTwitchAccessToken(config, auth.refreshToken)
+    if (!refreshed) return false
+    auth = { ...auth, ...refreshed }
+    await saveBroadcasterTwitchAuth(db, config.sessionSecret, auth)
+    return true
+  }
 
-  if (!accessToken || nowSeconds >= tokenExp - 120) {
-    const refreshed = await refreshTwitchAccessToken(config, refreshToken)
-    if (!refreshed) {
-      return {
-        ok: false,
-        activeSubCount: 0,
-        mintedCreditsTotal: 0,
-        status: await getBroadcasterSyncStatus(db),
-        error: 'Broadcaster Twitch token expired; please re-link Samifying.',
-      }
+  if ((!auth.accessToken || nowSeconds >= auth.tokenExp - 120) && !(await refreshBroadcaster())) {
+    return {
+      ok: false,
+      activeSubCount: 0,
+      mintedCreditsTotal: 0,
+      status: await getBroadcasterSyncStatus(db),
+      error: 'Broadcaster Twitch token expired; please re-link Samifying.',
     }
-    accessToken = refreshed.accessToken
-    refreshToken = refreshed.refreshToken
-    tokenExp = refreshed.tokenExp
-    await saveBroadcasterTwitchAuth(db, config.sessionSecret, {
-      ...stored,
-      accessToken,
-      refreshToken,
-      tokenExp,
-    })
   }
 
   const fetchSubsPage = async (cursor?: string): Promise<Response> => {
@@ -1208,7 +1191,7 @@ export async function runBroadcasterSubSync(env: WorkerEnv): Promise<{
     if (cursor) subUrl.searchParams.set('after', cursor)
     return fetch(subUrl.toString(), {
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${auth.accessToken}`,
         'Client-Id': config.clientId,
       },
     })
@@ -1216,8 +1199,7 @@ export async function runBroadcasterSubSync(env: WorkerEnv): Promise<{
 
   let firstRes = await fetchSubsPage()
   if (firstRes.status === 401) {
-    const refreshed = await refreshTwitchAccessToken(config, refreshToken)
-    if (!refreshed) {
+    if (!(await refreshBroadcaster())) {
       return {
         ok: false,
         activeSubCount: 0,
@@ -1226,15 +1208,6 @@ export async function runBroadcasterSubSync(env: WorkerEnv): Promise<{
         error: 'Broadcaster Twitch authorization revoked; please re-link Samifying.',
       }
     }
-    accessToken = refreshed.accessToken
-    refreshToken = refreshed.refreshToken
-    tokenExp = refreshed.tokenExp
-    await saveBroadcasterTwitchAuth(db, config.sessionSecret, {
-      ...stored,
-      accessToken,
-      refreshToken,
-      tokenExp,
-    })
     firstRes = await fetchSubsPage()
   }
 

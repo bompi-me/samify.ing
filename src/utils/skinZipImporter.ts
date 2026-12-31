@@ -7,10 +7,10 @@ import {
   type SkinManifest,
   type SkinPbrPartManifest,
 } from '../../shared/skins'
+import { downsampleEmissiveRgba2x } from './mipmaps'
 import { extractZipEntry, parseZipEntries, type ZipEntryMeta } from '../../shared/zip'
 import {
   decodePngRgba,
-  downsampleEmissiveRgba2x,
   encodeWebpRgba,
   resizeRgbaStandard,
   sanitizeAndResizeIlluminationRgba,

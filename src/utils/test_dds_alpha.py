@@ -10,20 +10,17 @@ import unittest
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXPORTER_TS = Path(__file__).with_name("skinZipExporter.ts")
+DDS_TS = Path(__file__).with_name("dds.ts")
 CODEC_TS = Path(__file__).with_name("rawImageCodec.ts")
 WEBP_DEC_WASM = REPO_ROOT / "node_modules/@jsquash/webp/codec/dec/webp_dec.wasm"
 
 
 def _run_dds_fn(fn_name: str, rgba_bytes: bytes, size: int, include_mips: bool = False) -> bytes:
-    # Load just the standalone DDS routines without the editor's Three.js imports.
     script = """
 import { readFileSync } from 'node:fs'
-import { stripTypeScriptTypes } from 'node:module'
-const [exporterPath, fnName, sizeStr, mipsStr] = process.argv.slice(1)
-const source = readFileSync(exporterPath, 'utf8')
-const routines = source.split('class RawTextureReader')[0].slice(source.indexOf('const DDS_MAGIC'))
-const mod = await import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(routines)))
+import { pathToFileURL } from 'node:url'
+const [ddsPath, fnName, sizeStr, mipsStr] = process.argv.slice(1)
+const mod = await import(pathToFileURL(ddsPath).href)
 const rgba = new Uint8Array(readFileSync(0))
 const out = mod[fnName](rgba, Number(sizeStr), mipsStr === 'true')
 process.stdout.write(out)
@@ -31,10 +28,11 @@ process.stdout.write(out)
     return subprocess.check_output(
         [
             "node",
+            "--experimental-strip-types",
             "--input-type=module",
             "-e",
             script,
-            str(EXPORTER_TS),
+            str(DDS_TS),
             fn_name,
             str(size),
             "true" if include_mips else "false",
@@ -46,14 +44,10 @@ process.stdout.write(out)
 def _run_codec_fn(mode: str, payload: bytes, meta: dict) -> bytes:
     script = """
 import { readFileSync } from 'node:fs'
-import { stripTypeScriptTypes } from 'node:module'
 import { pathToFileURL } from 'node:url'
-const [codecPath, decJsPath, encJsPath, wasmPath, mode, metaJson] = process.argv.slice(1)
+const [codecPath, wasmPath, mode, metaJson] = process.argv.slice(1)
 const meta = JSON.parse(metaJson)
-let source = readFileSync(codecPath, 'utf8')
-source = source.replace("'@jsquash/webp/decode'", JSON.stringify(pathToFileURL(decJsPath).href))
-source = source.replace("'@jsquash/webp/encode'", JSON.stringify(pathToFileURL(encJsPath).href))
-const mod = await import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source)))
+const mod = await import(pathToFileURL(codecPath).href)
 const wasmMod = new WebAssembly.Module(readFileSync(wasmPath))
 await mod.initWebpDecodeModule(wasmMod)
 const input = new Uint8Array(readFileSync(0))
@@ -73,12 +67,11 @@ if (mode === 'decode') {
     return subprocess.check_output(
         [
             "node",
+            "--experimental-strip-types",
             "--input-type=module",
             "-e",
             script,
             str(CODEC_TS),
-            str(REPO_ROOT / "node_modules/@jsquash/webp/decode.js"),
-            str(REPO_ROOT / "node_modules/@jsquash/webp/encode.js"),
             str(WEBP_DEC_WASM),
             mode,
             json.dumps(meta),

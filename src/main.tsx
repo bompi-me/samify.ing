@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react'
 import {
+  DEFAULT_HARDCODED_STAFF,
   DEFAULT_SKIN_ID,
   SKIN_CATALOG,
   STANDARD_SKIN_FAMILIES,
@@ -36,6 +37,7 @@ import {
   findPresetBySlug,
   getSkinById,
   getStandardFamilyById,
+  isHardcodedAdminLogin,
   isSiteAccessMode,
   isStandardSkin,
   resolveSkinOrDefault,
@@ -43,6 +45,8 @@ import {
   type SkinCatalogTier,
   type StandardSkinVariant,
 } from '../shared/skins'
+import { AutoFitSkinTitle } from './components/ui/AutoFitSkinTitle'
+import { ConfirmDownloadModal } from './components/ConfirmDownloadModal'
 import { LegalModal } from './components/LegalModal'
 import { SkinUploaderModal } from './components/SkinUploaderModal'
 import { WelcomeModal } from './components/WelcomeModal'
@@ -95,11 +99,6 @@ const ACCESS_MODE_OPTIONS: ReadonlyArray<SegmentedOption<SiteAccessMode>> = [
   { value: 'staff', label: 'Staff' },
   { value: 'subscribers', label: 'Subs' },
   { value: 'public', label: 'Public' },
-]
-
-const DEFAULT_HARDCODED_STAFF: ReadonlyArray<StaffRoleMember> = [
-  { twitchKey: 'hardcoded:samifying', login: 'samifying', role: 'admin', hardcoded: true },
-  { twitchKey: 'hardcoded:bompi_me', login: 'bompi_me', role: 'admin', hardcoded: true },
 ]
 
 const DEV_SUB_OPTIONS: ReadonlyArray<SegmentedOption<DevSubMock>> = [
@@ -217,80 +216,6 @@ function syncStudioQueryParams(skinId: string, isLocalPreview?: boolean): void {
     url.searchParams.set('skin', skinId)
   }
   window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
-}
-
-function AutoFitSkinTitle({
-  text,
-  className = '',
-  centered = false,
-}: {
-  text: string
-  className?: string
-  centered?: boolean
-}) {
-  const containerRef = React.useRef<HTMLDivElement | null>(null)
-  const textRef = React.useRef<HTMLSpanElement | null>(null)
-  const [scaleX, setScaleX] = React.useState(1)
-
-  const measure = React.useCallback(() => {
-    const container = containerRef.current
-    const span = textRef.current
-    if (!container || !span) return
-    const availableWidth = container.clientWidth
-    const naturalWidth = span.offsetWidth
-    if (availableWidth <= 0 || naturalWidth <= 0) {
-      setScaleX(1)
-      return
-    }
-    if (naturalWidth > availableWidth) {
-      const next = Math.max(0.55, Math.min(1, availableWidth / naturalWidth))
-      setScaleX(Number(next.toFixed(3)))
-    } else {
-      setScaleX(1)
-    }
-  }, [])
-
-  React.useLayoutEffect(() => {
-    measure()
-  }, [measure, text])
-
-  React.useEffect(() => {
-    const container = containerRef.current
-    if (!container) return
-    let observer: ResizeObserver | null = null
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => measure())
-      observer.observe(container)
-    }
-    if (typeof document !== 'undefined' && 'fonts' in document) {
-      void document.fonts.ready.then(() => measure()).catch(() => {})
-    }
-    return () => {
-      observer?.disconnect()
-    }
-  }, [measure])
-
-  return (
-    <div
-      ref={containerRef}
-      className={`min-w-0 flex-1 overflow-hidden ${centered ? 'flex justify-center text-center' : ''}`}
-    >
-      <span
-        ref={textRef}
-        className={`inline-block whitespace-nowrap ${centered ? '' : 'pr-1'} ${className}`}
-        style={
-          scaleX < 1
-            ? {
-                transform: `scaleX(${scaleX})`,
-                transformOrigin: centered ? 'center center' : 'left center',
-              }
-            : undefined
-        }
-      >
-        {text}
-      </span>
-    </div>
-  )
 }
 
 const IS_LOCAL_DEV =
@@ -984,18 +909,6 @@ function App() {
     return () => controller.abort()
   }, [isAdmin])
 
-  React.useEffect(() => {
-    if (!confirmDownloadOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setConfirmDownloadOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [confirmDownloadOpen])
-
   const activeCredits = effectiveSession?.credits ?? exportStatus?.credits ?? 0
   const showDriverName = supportsDriverName(activeSkin)
   const driverName = config.driverName ?? ''
@@ -1193,7 +1106,7 @@ function App() {
       setAccessStatus('Enter a Twitch username')
       return
     }
-    if ((clean === 'samifying' || clean === 'bompi_me') && role !== 'admin') {
+    if (isHardcodedAdminLogin(clean) && role !== 'admin') {
       setAccessStatus(`${clean} is a permanent admin`)
       return
     }
@@ -2575,88 +2488,13 @@ function App() {
 
       {isSiteUnlocked && <WelcomeModal open={welcomeOpen} onClose={handleCloseWelcome} />}
       {isSiteUnlocked && confirmDownloadOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-md backdrop-blur-sm"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setConfirmDownloadOpen(false)
-            }
-          }}
-          role="presentation"
-        >
-          <ChamferFrame
-            size="lg"
-            tone="amber"
-            className="ds-modal"
-            bodyClassName="flex flex-col gap-md p-md text-paddock-chalk"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="confirm-download-title"
-          >
-            <div className="flex items-center justify-between gap-sm">
-              <h2 id="confirm-download-title" className="ds-title m-0 text-paddock-chalk">
-                Unlock &amp; Download Skin
-              </h2>
-              <SkewTag tone="amber">1 Credit</SkewTag>
-            </div>
-
-            <div className="flex flex-col gap-xs rounded-md border border-white/10 bg-carbon-well p-sm">
-              <div className="flex items-center justify-between gap-sm">
-                <span className="ds-control text-paddock-chalk">{activeSkin.name}</span>
-                <span className="ds-telemetry text-paddock-sand">
-                  {config.mode === 'solid'
-                    ? config.colors[0].toUpperCase()
-                    : `${config.colors[0].toUpperCase()} → ${config.colors[1].toUpperCase()} · ${Math.min(180, Math.max(0, config.angle))}°`}
-                </span>
-              </div>
-              <div
-                aria-hidden="true"
-                className="h-2.5 w-full rounded-xs border border-white/20"
-                style={{
-                  background:
-                    config.mode === 'solid'
-                      ? config.colors[0]
-                      : `linear-gradient(90deg, ${config.colors[0]} 0%, ${config.colors[1]} 100%)`,
-                }}
-              />
-            </div>
-
-            <div className="flex flex-col gap-xs">
-              <div className="ds-input-well justify-between gap-sm">
-                <span className="ds-control text-paddock-chalk">Credits after download</span>
-                <span className="ds-telemetry shrink-0 text-shiba-gold">
-                  {activeCredits} CR → {Math.max(0, activeCredits - 1)} CR
-                </span>
-              </div>
-              <p className="ds-micro m-0 font-normal text-paddock-sand">
-                Re-downloading this exact color and angle setup later is free.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-xs">
-              <ShutterButton
-                variant="secondary"
-                size="lg"
-                fullWidth
-                onClick={() => setConfirmDownloadOpen(false)}
-              >
-                <span>Cancel</span>
-              </ShutterButton>
-              <ShutterButton
-                variant="primary"
-                size="lg"
-                fullWidth
-                onClick={() => {
-                  setConfirmDownloadOpen(false)
-                  void handleDownloadSkin()
-                }}
-              >
-                <Download size={15} />
-                <span>Spend 1 CR</span>
-              </ShutterButton>
-            </div>
-          </ChamferFrame>
-        </div>
+        <ConfirmDownloadModal
+          skinName={activeSkin.name}
+          config={config}
+          activeCredits={activeCredits}
+          onClose={() => setConfirmDownloadOpen(false)}
+          onConfirm={handleDownloadSkin}
+        />
       )}
       <LegalModal open={legalOpen} onClose={() => setLegalOpen(false)} />
 

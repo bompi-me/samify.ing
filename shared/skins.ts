@@ -200,6 +200,21 @@ export interface StaffRoleMember {
   updatedAt?: string
 }
 
+export const HARDCODED_ADMIN_LOGINS: ReadonlyArray<string> = ['samifying', 'bompi_me']
+
+export const DEFAULT_HARDCODED_STAFF: ReadonlyArray<StaffRoleMember> = HARDCODED_ADMIN_LOGINS.map((login) => ({
+  twitchKey: `hardcoded:${login}`,
+  login,
+  role: 'admin',
+  hardcoded: true,
+}))
+
+export function isHardcodedAdminLogin(twitchLogin?: string | null): boolean {
+  if (!twitchLogin) return false
+  const normalized = twitchLogin.trim().toLowerCase()
+  return HARDCODED_ADMIN_LOGINS.includes(normalized)
+}
+
 export interface AuthSessionResponse {
   configured: boolean
   authenticated: boolean
