@@ -35,6 +35,7 @@ export interface StandardSkinFamily {
 }
 
 export interface SkinStudioConfig {
+  driverName?: string
   colors: [string, string]
   mode: ColorMode
   angle: number

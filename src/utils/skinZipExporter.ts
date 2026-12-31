@@ -1,3 +1,4 @@
+import { nameError, nameMask, stampName, supportsDriverName } from './driverName'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
@@ -1691,6 +1692,13 @@ async function compilePbrPartDdsFiles(
     part.coatAoUrl ? reader.readTextureRgba(part.coatAoUrl, coatAoSize) : Promise.resolve(null),
   ])
 
+  const lettering = prefix === 'Details' && config.driverName && supportsDriverName(skin)
+    ? nameMask(config.driverName) : null
+  if (lettering) {
+    stampName(baseRgba, size, lettering, 'base')
+    if (colorMaskRgba) stampName(colorMaskRgba, size, lettering, 'paint')
+  }
+
   const defaultR = Math.round(Math.max(0, Math.min(1, part.defaultRoughness ?? 0.42)) * 255)
   const defaultM = Math.round(Math.max(0, Math.min(1, part.defaultMetalness ?? 0.08)) * 255)
 
@@ -1990,6 +1998,7 @@ async function compilePbrPartDdsFiles(
     onProgress?.(`Encoding ${prefix} glow…`)
     await yieldToUi()
     const emissiveRgba = contours ?? await reader.readIlluminationRgba(resolveUrl(part.emissiveUrl)!, size)
+    if (lettering && skin.tier === 'standard') stampName(emissiveRgba, size, lettering, 'glow')
     const trigger = resolvePartEmissiveTrigger(skin.id, prefix, part)
     if (topoBody && trigger === 'brake') alignTopoWingTrigger(emissiveRgba, size)
     entries.push({
@@ -2130,6 +2139,8 @@ export async function exportTrackmaniaSkinZip(
   config: SkinStudioConfig,
   onProgress?: (step: string) => void
 ): Promise<string> {
+  const error = supportsDriverName(skin) && nameError(config.driverName ?? '')
+  if (error) throw new Error(error)
   const reader = new RawTextureReader()
   try {
     onProgress?.('Preparing 3D UV map…')

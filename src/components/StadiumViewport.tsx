@@ -1,4 +1,5 @@
 import React from 'react'
+import { nameError, nameMask, plate, supportsDriverName } from '../utils/driverName'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -48,6 +49,8 @@ interface StadiumViewportProps {
 }
 
 interface SharedCarUniforms {
+  uNameMask: { value: THREE.DataTexture | null }
+  uNameEnabled: { value: number }
   uColor1Srgb: { value: THREE.Vector3 }
   uColor2Srgb: { value: THREE.Vector3 }
   uSecondaryColorLin: { value: THREE.Color }
@@ -1331,7 +1334,7 @@ function buildTrackmaniaPbrMaterial(
   const emissiveTriggerBrake =
     resolvePartEmissiveTrigger(skinId, partPrefix, spec) === 'brake'
 
-  mat.customProgramCacheKey = () => 'tm-pbr-manifest-v12'
+  mat.customProgramCacheKey = () => 'tm-pbr-manifest-v13'
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPbrTex = { value: textures.pbr }
@@ -1350,6 +1353,8 @@ function buildTrackmaniaPbrMaterial(
     shader.uniforms.uPaintMetalnessScale = { value: spec.paintMetalnessScale ?? 0.52 }
     shader.uniforms.uEmissiveMode = { value: emissiveModeInt }
     shader.uniforms.uEmissiveTriggerBrake = { value: emissiveTriggerBrake ? 1.0 : 0.0 }
+    shader.uniforms.uNameMask = shared.uNameMask
+    shader.uniforms.uNameEnabled = partPrefix === 'Details' ? shared.uNameEnabled : { value: 0 }
     shader.uniforms.uTopoBody = { value: skinId === 'ltw-topo' && partPrefix === 'Skin' ? 1 : 0 }
 
     shader.uniforms.uColor1Srgb = shared.uColor1Srgb
@@ -1409,6 +1414,8 @@ function buildTrackmaniaPbrMaterial(
         uniform float uPaintMetalnessScale;
         uniform float uEmissiveMode;
         uniform float uEmissiveTriggerBrake;
+        uniform sampler2D uNameMask;
+        uniform float uNameEnabled;
         uniform float uTopoBody;
         varying vec3 vCarPos;
         varying vec2 vTmUv;
@@ -1424,6 +1431,22 @@ function buildTrackmaniaPbrMaterial(
         vec2 tmPbrRg = uUsePbrTex > 0.5 ? texture2D(uPbrTex, vTmUv).rg : tmMask.rg;
         vec4 tmColorMask = texture2D(uColorMaskTex, vTmUv);
         vec4 tmCoatAo = texture2D(uCoatAoTex, vTmUv);
+
+        vec2 nameUv = (vTmUv * 4096.0 - vec2(${plate.x}.0, ${plate.y}.0)) / vec2(${plate.width}.0, ${plate.height}.0);
+        bool onPlate = uNameEnabled > 0.5 && all(greaterThanEqual(nameUv, vec2(0.0))) && all(lessThan(nameUv, vec2(1.0)));
+        vec2 inkUv = vec2(${plate.inkX}.5, ${plate.inkY}.5) / 4096.0;
+        vec2 nameDx = dFdx(nameUv);
+        vec2 nameDy = dFdy(nameUv);
+        float coverage = 0.0;
+        if (onPlate) {
+          coverage = textureGrad(uNameMask, nameUv, nameDx, nameDy).r;
+          vec4 ink = texelFetch(map, ivec2(inkUv * vec2(textureSize(map, 0))), 0);
+          vec3 base = mix(vec3(49.0 / 255.0), sRGBTransferOETF(ink).rgb, coverage);
+          diffuseColor.rgb = sRGBTransferEOTF(vec4(base, 1.0)).rgb;
+          if (uUseColorMask > 0.5) {
+            tmColorMask = texelFetch(uColorMaskTex, ivec2(inkUv * vec2(textureSize(uColorMaskTex, 0))), 0) * coverage;
+          }
+        }
 
         float rawPaintMask = uUseColorMask > 0.5 ? tmColorMask.r : tmMask.b;
         float rawSecondaryMask = uColorMaskHasSecondary > 0.5 ? tmColorMask.g : tmMask.a;
@@ -1499,6 +1522,10 @@ function buildTrackmaniaPbrMaterial(
         tmFinalAlbedo = mix(tmFinalAlbedo, tmEffSecLin, tmEffSecMask);
         tmFinalAlbedo = mix(tmFinalAlbedo, tmPaintLin, tmEffGradMask);
         vec4 tmEm = texture2D(uEmissiveTex, vTmUv);
+        if (onPlate) {
+          tmEm = texelFetch(uEmissiveTex, ivec2(inkUv * vec2(textureSize(uEmissiveTex, 0))), 0);
+          tmEm.rgb *= coverage;
+        }
         if (uTopoBody > 0.5 && tmEm.a <= 110.5 / 255.0) {
           tmFinalAlbedo = mix(tmFinalAlbedo, vec3(1.0), ${TOPO_CONTOUR_WHITE} * tmGradMask * tmEm.r);
         }
@@ -1552,6 +1579,7 @@ function buildTrackmaniaPbrMaterial(
           float a01 = texelFetch(uEmissiveTex, clamp(emBase + ivec2(0, 1), ivec2(0), emMax), 0).a;
           float a11 = texelFetch(uEmissiveTex, clamp(emBase + ivec2(1, 1), ivec2(0), emMax), 0).a;
           float trigA = max(max(a00, a10), max(a01, a11));
+          if (onPlate) trigA = tmEm.a;
           bool topoWing = uTopoBody > 0.5 && vTmUv.x >= 0.075 && vTmUv.x < 0.35
             && vTmUv.y >= 0.87 && vTmUv.y < 0.9 && trigA >= 149.5 / 255.0 && trigA <= 160.5 / 255.0;
           bool brakeContour = uEmissiveTriggerBrake > 0.5 && trigA > 0.002 && (trigA <= 110.5 / 255.0 || topoWing);
@@ -1746,6 +1774,8 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
   const [loadError, setLoadError] = React.useState<string | null>(null)
 
   const sharedUniformsRef = React.useRef<SharedCarUniforms>({
+    uNameMask: { value: null },
+    uNameEnabled: { value: 0 },
     uColor1Srgb: { value: hexToSrgbVec3(config.colors[0]) },
     uColor2Srgb: { value: hexToSrgbVec3(config.colors[1]) },
     uSecondaryColorLin: { value: new THREE.Color(config.secondaryColor) },
@@ -1771,6 +1801,24 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
     pos: new THREE.Vector3(...CAMERA_PRESETS.hero.pos),
     target: new THREE.Vector3(...CAMERA_PRESETS.hero.target),
   })
+
+  const driverName = supportsDriverName(skin) ? config.driverName : undefined
+  React.useEffect(() => {
+    const u = sharedUniformsRef.current
+    if (!driverName || nameError(driverName)) return
+    const texture = new THREE.DataTexture(nameMask(driverName), plate.width, plate.height, THREE.RedFormat)
+    texture.magFilter = THREE.LinearFilter
+    texture.minFilter = THREE.LinearMipmapLinearFilter
+    texture.generateMipmaps = true
+    texture.needsUpdate = true
+    u.uNameMask.value = texture
+    u.uNameEnabled.value = 1
+    return () => {
+      u.uNameEnabled.value = 0
+      u.uNameMask.value = null
+      texture.dispose()
+    }
+  }, [driverName])
 
   const skinRef = React.useRef<SkinManifest>(skin)
   const configRef = React.useRef<SkinStudioConfig>(config)

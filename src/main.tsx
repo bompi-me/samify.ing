@@ -79,6 +79,7 @@ import {
   resolveQualityTier,
   writeStoredQualityPreference,
 } from './utils/qualityTier'
+import { NAME_LIMIT, nameError, supportsDriverName } from './utils/driverName'
 import { exportTrackmaniaSkinZip } from './utils/skinZipExporter'
 
 type DevViewMode = 'admin' | 'artist' | 'user'
@@ -997,6 +998,9 @@ function App() {
   }, [confirmDownloadOpen])
 
   const activeCredits = effectiveSession?.credits ?? exportStatus?.credits ?? 0
+  const showDriverName = supportsDriverName(activeSkin)
+  const driverName = config.driverName ?? ''
+  const driverNameError = showDriverName ? nameError(driverName) : ''
   const activeSkinIsStandard = isStandardSkin(activeSkin)
   const isConfigUnlocked = activeSkinIsStandard
     ? Boolean(effectiveSession?.authenticated && (isStaff || effectiveSession?.isSubscriber))
@@ -1004,7 +1008,7 @@ function App() {
   const requiresCreditSpend = !activeSkinIsStandard && !isConfigUnlocked && !isStaff
 
   const handleDownloadSkin = async () => {
-    if (!effectiveSession?.authenticated || downloadingSkin) return
+    if (!effectiveSession?.authenticated || downloadingSkin || driverNameError) return
     if (activeSkinIsStandard) {
       if (!isStaff && !effectiveSession?.isSubscriber) return
     } else if (!isStaff && !isConfigUnlocked && activeCredits <= 0) {
@@ -1023,7 +1027,7 @@ function App() {
           body: JSON.stringify({
             skinId: activeSkin.id,
             configHash,
-            config,
+            config: { ...config, driverName: undefined },
           }),
         })
         if (res.ok) {
@@ -1886,6 +1890,29 @@ function App() {
                   </>
                 )}
 
+                {showDriverName && (
+                  <label className="flex flex-col gap-xs border-t border-white/10 pt-sm">
+                    <span className="ds-label flex justify-between text-paddock-sand">
+                      Cockpit name <span>{driverName.length}/{NAME_LIMIT}</span>
+                    </span>
+                    <input
+                      className="w-full rounded-md border border-white/15 bg-black/20 px-3 py-2 text-sm text-paddock-chalk focus:border-shiba-gold"
+                      placeholder="SAMIFYING"
+                      maxLength={NAME_LIMIT}
+                      value={driverName}
+                      disabled={downloadingSkin}
+                      spellCheck={false}
+                      autoComplete="off"
+                      aria-invalid={!!driverNameError}
+                      onChange={event => {
+                        const driverName = event.target.value.replace(/[a-z]/g, c => c.toUpperCase())
+                        setConfig(prev => ({ ...prev, driverName }))
+                      }}
+                    />
+                    {driverNameError && <span role="alert" className="text-xs text-red-300">{driverNameError}</span>}
+                  </label>
+                )}
+
                 {/* 3. Viewport Lighting & Quality Settings */}
                 <div className="flex flex-col gap-sm border-t border-white/10 pt-sm">
                   <SegmentedControl
@@ -2371,7 +2398,7 @@ function App() {
                       variant="primary"
                       size="lg"
                       fullWidth
-                      disabled={!canDownloadNow || downloadingSkin}
+                      disabled={!canDownloadNow || downloadingSkin || !!driverNameError}
                       onClick={() => {
                         if (requiresCreditSpend) {
                           setConfirmDownloadOpen(true)
