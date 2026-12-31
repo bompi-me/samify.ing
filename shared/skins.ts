@@ -140,24 +140,6 @@ export interface SkinStudioCapabilities {
   defaults: SkinStudioConfig
 }
 
-export interface SkinExportLayerRule {
-  /** Entry filename inside the private 4K master template ZIP in R2 (e.g. 'Skin_B.png'). */
-  fileName: string
-  /** 'static' copies compressed ZIP bytes verbatim without decoding 4K RGBA in the Worker. */
-  transform: 'static' | 'paint-albedo' | 'emissive-tint'
-  /** Optional 4K artist color mask filename inside the template ZIP constraining 'paint-albedo'. */
-  maskFileName?: string
-  /** Optional 4K secondary zone mask filename inside the template ZIP. */
-  secondaryMaskFileName?: string
-}
-
-export interface SkinExportSpec {
-  /** Object key inside the private SKIN_TEMPLATES R2 bucket. */
-  r2TemplateKey: string
-  /** Declarative per-file export rules for server-side Trackmania .zip generation. */
-  layers: ReadonlyArray<SkinExportLayerRule>
-}
-
 export interface SkinManifest {
   id: string
   name: string
@@ -192,7 +174,6 @@ export interface SkinManifest {
   }
   studio: SkinStudioCapabilities
   presets: ReadonlyArray<SkinColorPreset>
-  exportSpec: SkinExportSpec
 }
 
 export interface AuthUserSummary {
@@ -357,14 +338,6 @@ export const SKIN_CATALOG: ReadonlyArray<SkinManifest> = [
       },
     },
     presets: DEFAULT_STUDIO_PRESETS,
-    exportSpec: {
-      r2TemplateKey: 'templates/apex-demo/master.zip',
-      layers: [
-        { fileName: 'Skin_B.png', transform: 'paint-albedo', maskFileName: 'Skin_ColorMask.png' },
-        { fileName: 'Skin_I.png', transform: 'emissive-tint' },
-        { fileName: 'Skin_R.png', transform: 'static' },
-      ],
-    },
   },
 ]
 

@@ -12,8 +12,6 @@ import {
   type SecondaryZoneCapability,
   type SecondaryZoneMode,
   type SkinColorPreset,
-  type SkinExportLayerRule,
-  type SkinExportSpec,
   type SkinGlassPartManifest,
   type SkinManifest,
   type SkinPbrPartManifest,
@@ -27,7 +25,7 @@ import { jsonResponse, type WorkerEnv } from './types'
 export const SKIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$/
 export const TEXTURE_FILE_PATTERN = /^[A-Za-z0-9_]+\.(webp|png)$/
 const BARE_TEXTURE_STEM_PATTERN = /^[A-Za-z0-9_]+$/
-const EXPORT_LAYER_FILE_PATTERN = /^(?!\.)(?!.*\.\.)[A-Za-z0-9_.-]+\.(webp|png)$/i
+
 
 const MAX_PREVIEW_TEXTURE_BYTES = 25 * 1024 * 1024 // 25 MiB per WebP/PNG preview texture
 const MERGED_SKINS_CACHE_TTL_MS = 30_000
@@ -86,11 +84,6 @@ const VALID_FINISH_MODES: ReadonlySet<FinishMode> = new Set([
   'authored',
   'pearlescent',
   'satin',
-])
-const VALID_LAYER_TRANSFORMS: ReadonlySet<SkinExportLayerRule['transform']> = new Set([
-  'static',
-  'paint-albedo',
-  'emissive-tint',
 ])
 
 export function isValidSkinId(skinId: string): boolean {
@@ -716,68 +709,6 @@ function validatePresets(raw: unknown): SkinColorPreset[] {
   return presets
 }
 
-function isValidExportLayerFileName(fileName: string): boolean {
-  return EXPORT_LAYER_FILE_PATTERN.test(fileName)
-}
-
-function validateExportSpec(skinId: string, raw: unknown): SkinExportSpec {
-  if (!isPlainObject(raw) || !Array.isArray(raw.layers) || raw.layers.length === 0) {
-    throw new Error('manifest.exportSpec.layers must be a non-empty array.')
-  }
-
-  const layers: SkinExportLayerRule[] = []
-  for (let i = 0; i < raw.layers.length; i++) {
-    const item = raw.layers[i]
-    if (!isPlainObject(item)) {
-      throw new Error(`Invalid export layer at exportSpec.layers[${i}].`)
-    }
-    if (typeof item.fileName !== 'string' || !isValidExportLayerFileName(item.fileName)) {
-      throw new Error(`Invalid export layer fileName at exportSpec.layers[${i}].`)
-    }
-    if (
-      typeof item.transform !== 'string' ||
-      !VALID_LAYER_TRANSFORMS.has(item.transform as SkinExportLayerRule['transform'])
-    ) {
-      throw new Error(`Invalid export layer transform at exportSpec.layers[${i}].`)
-    }
-
-    let maskFileName: string | undefined
-    if (item.maskFileName !== undefined && item.maskFileName !== null && item.maskFileName !== '') {
-      if (typeof item.maskFileName !== 'string' || !isValidExportLayerFileName(item.maskFileName)) {
-        throw new Error(`Invalid maskFileName at exportSpec.layers[${i}].`)
-      }
-      maskFileName = item.maskFileName
-    }
-
-    let secondaryMaskFileName: string | undefined
-    if (
-      item.secondaryMaskFileName !== undefined &&
-      item.secondaryMaskFileName !== null &&
-      item.secondaryMaskFileName !== ''
-    ) {
-      if (
-        typeof item.secondaryMaskFileName !== 'string' ||
-        !isValidExportLayerFileName(item.secondaryMaskFileName)
-      ) {
-        throw new Error(`Invalid secondaryMaskFileName at exportSpec.layers[${i}].`)
-      }
-      secondaryMaskFileName = item.secondaryMaskFileName
-    }
-
-    layers.push({
-      fileName: item.fileName,
-      transform: item.transform as SkinExportLayerRule['transform'],
-      ...(maskFileName ? { maskFileName } : {}),
-      ...(secondaryMaskFileName ? { secondaryMaskFileName } : {}),
-    })
-  }
-
-  return {
-    r2TemplateKey: `templates/${skinId}/master.zip`,
-    layers,
-  }
-}
-
 function validateAndFinalizeManifest(
   rawJson: string,
   uploaded2kNames: ReadonlySet<string>
@@ -839,7 +770,6 @@ function validateAndFinalizeManifest(
 
   const studio = validateStudioCapabilities(parsed.studio)
   const presets = validatePresets(parsed.presets)
-  const exportSpec = validateExportSpec(id, parsed.exportSpec)
   const thumbnailUrl = rewriteOptionalTextureUrl(
     id,
     parsed.thumbnailUrl,
@@ -847,14 +777,13 @@ function validateAndFinalizeManifest(
     uploaded2kNames
   )
 
-  const finalized: SkinManifest = {
+  return {
     id,
     name,
     artist,
     modelUrl,
     ...(thumbnailUrl ? { thumbnailUrl } : {}),
     hasLowResTextures: true,
-    isLocalPreview: undefined,
     parts: {
       skin: skinPart,
       ...(detailsPart ? { details: detailsPart } : {}),
@@ -863,12 +792,8 @@ function validateAndFinalizeManifest(
     },
     studio,
     presets,
-    exportSpec,
   }
 
-  // Delete undefined key so serialized manifest JSON stays clean
-  delete finalized.isLocalPreview
-  return finalized
 }
 
 function normalizeFormTextureFileName(rawSuffix: string, uploadedFile: File): string {
@@ -925,9 +850,6 @@ export async function handleAdminUploadSkin(
 
   try {
     for (const [fieldName, value] of formData.entries()) {
-      if (fieldName === 'manifest' || fieldName === 'templateZip') {
-        continue
-      }
       if (fieldName.startsWith('tex2k_')) {
         if (!(value instanceof File)) {
           return jsonResponse({ error: `Field '${fieldName}' must be a File.` }, 400)
@@ -1098,6 +1020,7 @@ export async function handleAdminDeleteSkin(
 
   if (env.SKIN_TEMPLATES) {
     try {
+      // Older uploads may still have a private template.
       await env.SKIN_TEMPLATES.delete(`templates/${skinId}/master.zip`)
       const listed = await env.SKIN_TEMPLATES.list({ prefix: `public-skins/${skinId}/` })
       if (listed.objects.length > 0) {

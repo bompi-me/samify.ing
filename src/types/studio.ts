@@ -15,8 +15,6 @@ export type {
   SiteAccessMode,
   SkinCatalogTier,
   SkinColorPreset,
-  SkinExportLayerRule,
-  SkinExportSpec,
   SkinGlassPartManifest,
   SkinManifest,
   SkinPbrPartManifest,

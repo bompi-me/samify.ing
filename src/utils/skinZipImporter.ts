@@ -3,7 +3,6 @@ import {
   STADIUM_CAR_MODEL_URL,
   type ProjectionMode,
   type SkinColorPreset,
-  type SkinExportLayerRule,
   type SkinGlassPartManifest,
   type SkinManifest,
   type SkinPbrPartManifest,
@@ -35,9 +34,6 @@ export interface SkinZipInspection {
   primaryDimensions: PngDimensions
   pngLayerCount: number
   warnings: string[]
-  hasGlow: boolean
-  hasSecondaryZone: boolean
-  detailsPaintable: boolean
 }
 
 export interface CompileSkinOptions {
@@ -122,20 +118,6 @@ const CANONICAL_BASENAME_TO_KEY: Readonly<Record<string, LayerKey>> = {
   'glass_b.png': 'glass_d',
   'glass_i.png': 'glass_i',
 }
-
-const STUDIO_ONLY_MASK_BASENAMES = new Set<string>([
-  'skin_colormask.png',
-  'skin_secondarymask.png',
-  'details_colormask.png',
-  'details_secondarymask.png',
-])
-
-const ILLUMINATION_BASENAMES = new Set<string>([
-  'skin_i.png',
-  'details_i.png',
-  'wheels_i.png',
-  'glass_i.png',
-])
 
 const SIZE_2K = 2048
 const SIZE_1K = 1024
@@ -444,16 +426,6 @@ export async function inspectSkinZip(file: File): Promise<SkinZipInspection> {
     )
   }
 
-  const hasBodyGlow = Boolean(layers.skin_i || (layers.details_b && layers.details_i) || (layers.wheels_b && layers.wheels_i))
-  const hasGlassGlow = Boolean(layers.glass_i)
-  const hasGlow = hasBodyGlow || hasGlassGlow
-  const hasSecondaryZone = Boolean(
-    layers.skin_secondarymask || (layers.details_b && layers.details_secondarymask)
-  )
-  const detailsPaintable = Boolean(
-    layers.details_b && (layers.details_colormask || layers.details_secondarymask)
-  )
-
   return {
     fileName: file.name,
     fileSizeBytes: file.size,
@@ -462,9 +434,6 @@ export async function inspectSkinZip(file: File): Promise<SkinZipInspection> {
     primaryDimensions,
     pngLayerCount: allPngEntries.length,
     warnings,
-    hasGlow,
-    hasSecondaryZone,
-    detailsPaintable,
   }
 }
 
@@ -491,67 +460,6 @@ function buildPresetsWithDefault(
   ]
 }
 
-function buildExportLayers(
-  layers: Partial<Record<LayerKey, ZipEntryMeta>>,
-  allPngEntries: ReadonlyArray<ZipEntryMeta>,
-  detailsPaintable: boolean,
-  glowStyle: SimpleGlowStyle
-): SkinExportLayerRule[] {
-  const rules: SkinExportLayerRule[] = []
-
-  for (const entry of allPngEntries) {
-    const lower = entry.baseName.toLowerCase()
-    if (STUDIO_ONLY_MASK_BASENAMES.has(lower)) {
-      continue
-    }
-
-    if (lower === 'skin_b.png') {
-      const rule: SkinExportLayerRule = {
-        fileName: entry.baseName,
-        transform: 'paint-albedo',
-      }
-      if (layers.skin_colormask) {
-        rule.maskFileName = layers.skin_colormask.baseName
-      }
-      if (layers.skin_secondarymask) {
-        rule.secondaryMaskFileName = layers.skin_secondarymask.baseName
-      }
-      rules.push(rule)
-      continue
-    }
-
-    if (lower === 'details_b.png' && detailsPaintable) {
-      const rule: SkinExportLayerRule = {
-        fileName: entry.baseName,
-        transform: 'paint-albedo',
-      }
-      if (layers.details_colormask) {
-        rule.maskFileName = layers.details_colormask.baseName
-      }
-      if (layers.details_secondarymask) {
-        rule.secondaryMaskFileName = layers.details_secondarymask.baseName
-      }
-      rules.push(rule)
-      continue
-    }
-
-    if (ILLUMINATION_BASENAMES.has(lower) && lower !== 'wheels_i.png') {
-      rules.push({
-        fileName: entry.baseName,
-        transform: glowStyle === 'tint' ? 'emissive-tint' : 'static',
-      })
-      continue
-    }
-
-    rules.push({
-      fileName: entry.baseName,
-      transform: 'static',
-    })
-  }
-
-  return rules
-}
-
 /**
   * Compiles 2048×2048 (`2k`) and 1024×1024 (`1k`) WebP textures in-browser with opaque RGB channel packing,
   * returning both a zero-backend `localManifest` (`blob:` URLs) and a publish-ready `serverManifest`.
@@ -564,7 +472,7 @@ export async function compileSkinZipAssets(
   onProgress?.('Reading .zip…')
   const buffer = await file.arrayBuffer()
   const rawEntries = parseZipEntries(buffer)
-  const { layers, allPngEntries, ddsEntries } = matchSkinZipEntries(rawEntries)
+  const { layers, ddsEntries } = matchSkinZipEntries(rawEntries)
 
   if (!layers.skin_b) {
     if (ddsEntries.length > 0) {
@@ -729,10 +637,6 @@ export async function compileSkinZipAssets(
       }
     )
 
-    const detailsPaintable = Boolean(
-      layers.details_b && (layers.details_colormask || layers.details_secondarymask)
-    )
-
     const detailsPart = layers.details_b
       ? await compilePbrPart(
           'Details',
@@ -858,11 +762,6 @@ export async function compileSkinZipAssets(
       options.presets ?? DEFAULT_STUDIO_PRESETS
     )
 
-    const exportSpec = {
-      r2TemplateKey: `templates/${slug}/master.zip`,
-      layers: buildExportLayers(layers, allPngEntries, detailsPaintable, options.glowStyle),
-    }
-
     const localPreviewId = `local-${slug}-${Date.now().toString(36)}`
 
     const localManifest: SkinManifest = {
@@ -880,7 +779,6 @@ export async function compileSkinZipAssets(
       },
       studio: studioCapabilities,
       presets,
-      exportSpec,
     }
 
     const serverManifest: SkinManifest = {
@@ -897,7 +795,6 @@ export async function compileSkinZipAssets(
       },
       studio: studioCapabilities,
       presets,
-      exportSpec,
     }
 
     onProgress?.('Ready')
