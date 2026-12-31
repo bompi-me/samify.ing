@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Test, Typecheck & Build
+    name: Typecheck & Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
