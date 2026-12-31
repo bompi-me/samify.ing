@@ -4,9 +4,21 @@ import { nameError, nameMask, plate, stampName } from './driverName.ts'
 
 test('empty names preserve the original and invalid names cannot generate lettering', () => {
   assert.equal(nameError(''), '')
-  for (const name of ['---', 'A B', 'A'.repeat(13), 'SH1T', 'F_U-C_K', 'SCHEISS']) {
-    assert.ok(nameError(name))
-    assert.ok(!nameMask(name).some(Boolean))
+  for (const name of [
+    '---', 'A B', 'A'.repeat(13), 'SH1T', 'F_U-C_K', 'SCHEISS', 'TM_FUUUCK',
+    'ARSCHLOCH', 'HUR3NS0HN', 'HITLER', 'TM_ASS', 'WANKER', 'F1CK-D1CH',
+  ]) {
+    assert.ok(nameError(name), name)
+    assert.ok(!nameMask(name).some(Boolean), name)
+  }
+})
+
+test('ordinary player names with incidental matches remain valid', () => {
+  for (const name of [
+    'SAMIFYING', 'BOMPI', 'CLASSIC', 'ASSASSIN42', 'TITAN', 'SCRAPIE', 'SPACER',
+    'MISTER', 'FLATOUT', 'COCKPIT', 'SCUNTHORPE', 'BUTTERFLY', 'LTW_42-X',
+  ]) {
+    assert.equal(nameError(name), '', name)
   }
 })
 

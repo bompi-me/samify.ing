@@ -1,7 +1,20 @@
+import { Profanity, profaneWords } from '@2toad/profanity'
 import type { SkinManifest } from '../../shared/skins'
 import { avega } from './avega.ts'
 
 export const NAME_LIMIT = 12
+
+const languages = ['de', 'en']
+const words = new Profanity({ languages })
+const embedded = new Profanity({ languages, wholeWord: false })
+// Short fragments such as "ass" and "tit" occur in ordinary player names.
+const shortWords = languages.flatMap(lang => profaneWords.get(lang) ?? []).filter(word => word.length <= 3)
+embedded.removeWords([...shortWords, 'mist', 'flat', 'spac'])
+embedded.whitelist.addWords(['scrapie', 'butter', 'cockpit', 'dickens', 'scunthorpe', 'analog', 'kanal'])
+// Preserve the previous rules missing from the dictionaries in ASCII spelling.
+embedded.addWords(['scheiss', 'hitler'])
+
+const substitutions: Record<string, string> = { 0: 'O', 1: 'I', 3: 'E', 4: 'A', 5: 'S', 7: 'T' }
 
 export function supportsDriverName(skin: SkinManifest) {
   return !skin.isLocalPreview && !!skin.parts.details &&
@@ -13,9 +26,10 @@ export function nameError(name: string) {
   if (name.length > NAME_LIMIT || !/^[A-Z0-9_-]+$/.test(name) || !/[A-Z0-9]/.test(name)) {
     return 'Use letters A–Z, digits, - or _ and include a letter or digit.'
   }
-  const substitutions: Record<string, string> = { 0: 'O', 1: 'I', 3: 'E', 4: 'A', 5: 'S', 7: 'T' }
   const folded = name.replace(/[-_]/g, '').replace(/[013457]/g, c => substitutions[c])
-  if (/F+U+C+K|S+H+I+T|B+I+T+C+H|C+U+N+T|N+I+G+G+[AE]|F+A+G+G+O+T|ASSHOLE|ARSCHLOCH|FICK|FOTZE|HURENSOHN|SCHEISS|NAZI|HITLER/.test(folded)) {
+  const squeezed = folded.replace(/(.)\1+/g, '$1')
+  if (words.exists(name) || words.exists(folded) || embedded.exists(folded) ||
+      (squeezed !== folded && embedded.exists(squeezed))) {
     return 'Please choose another driver name.'
   }
   return ''
