@@ -49,7 +49,8 @@ export function nameMask(name: string) {
   const mask = new Uint8Array(plate.width * plate.height)
   const glyphs = Array.from(name, c => atob(avega[c]))
   const width = glyphs.reduce((sum, g) => sum + g.length / 12 + 3, -3)
-  const scale = Math.min(1, 180 / width)
+  const scale = Math.min(1.5, 180 / width)
+  const heightScale = Math.max(1, scale)
   let start = (plate.height - width * scale) / 2
   for (const glyph of glyphs) {
     const w = glyph.length / 12
@@ -60,8 +61,13 @@ export function nameMask(name: string) {
         const coverage = ((glyph.charCodeAt(i >> 1) >> (i % 2 ? 0 : 4)) & 15) * 17
         for (let row = Math.floor(left); row < left + scale; row++) {
           const weight = Math.min(row + 1, left + scale) - Math.max(row, left)
-          const index = row * plate.width + 35 - y
-          mask[index] = Math.min(255, mask[index] + Math.round(coverage * weight))
+          const right = plate.width / 2 + (12 - y) * heightScale
+          const leftEdge = right - heightScale
+          for (let col = Math.floor(leftEdge); col < right; col++) {
+            const overlap = Math.min(col + 1, right) - Math.max(col, leftEdge)
+            const index = row * plate.width + col
+            mask[index] = Math.min(255, mask[index] + Math.round(coverage * weight * overlap))
+          }
         }
       }
     }

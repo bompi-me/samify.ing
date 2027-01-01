@@ -66,7 +66,7 @@ test('glow inherits the original ink and trigger without touching adjacent light
     data.set([0, 255, 132, 97], offset(plate.inkX, plate.inkY))
     const start = offset(plate.x, plate.y)
     data[start - 1] = 128
-    stampName(data, size, nameMask('BOMPI'), 'glow')
+    stampName(data, size, nameMask('I'), 'glow')
     assert.deepEqual([...data.slice(start - 1, start + 4)], [128, 0, 0, 0, 97])
     assert.equal(data[offset(plate.inkX, plate.inkY) + 1], 0)
     assert.ok(data.includes(255))
