@@ -496,7 +496,14 @@ async function handleApiRequest(
       .bind(twitchId, skinId, configHash)
       .first<{ id: string }>()
 
+    const config = readGarageConfig(body.config)
     if (existing?.id || isStaff) {
+      if (existing?.id && skinId === 'ltw-topo' && config && computeConfigHash(skinId, config) === configHash) {
+        const { nameplateAlwaysOn, patternAlwaysOn } = config
+        await env.DB.prepare(
+          'UPDATE skin_exports SET config_json = json_patch(config_json, ?1) WHERE id = ?2 AND json_valid(config_json)'
+        ).bind(JSON.stringify({ nameplateAlwaysOn, patternAlwaysOn }), existing.id).run()
+      }
       return jsonResponse({
         ok: true,
         credits: session.credits ?? 0,
@@ -507,7 +514,6 @@ async function handleApiRequest(
     if (body.onlyIfUnlocked) {
       return jsonResponse({ error: 'This setup is no longer unlocked. Refresh My Garage.' }, 409)
     }
-    const config = readGarageConfig(body.config)
     if (!targetSkin || !config || computeConfigHash(skinId, config) !== configHash) {
       return jsonResponse({ error: 'Invalid skin setup. Reload the studio and try again.' }, 400)
     }

@@ -1015,7 +1015,8 @@ function App() {
     [remoteSkins]
   )
   React.useEffect(() => {
-    if (!localGarage || !localGarageSeedSkin) return
+    // Wait for the local API catalog so the bundled demo doesn't seed duplicate cars.
+    if (!localGarage || remoteSkins === SKIN_CATALOG || !localGarageSeedSkin) return
     const defaults = localGarageSeedSkin.studio.defaults
     const setups: SkinStudioConfig[] = [
       { ...defaults, colors: ['#00E5FF', '#102451'], angle: 45 },
@@ -1054,7 +1055,7 @@ function App() {
     const hashes = new Set(setups.map(config => computeConfigHash(localGarageSeedSkin.id, config)))
     setLocalEntries(prev => [...prev.filter(e => !hashes.has(computeConfigHash(e.skinId, e.config))), ...entries])
     setUnlockedHashes(prev => new Set([...prev, ...hashes]))
-  }, [localGarageSeedSkin, session?.configured])
+  }, [localGarage, localGarageSeedSkin, remoteSkins])
 
   const garageEntries = localGarage ? localEntries : remoteEntries
   const garageEntry = garageOpen ? garageEntries?.[garageIndex] : undefined
@@ -1204,6 +1205,10 @@ function App() {
           if (!isStaff && (!spendConfirmed || activeCredits <= 0)) throw new Error()
           if (!isStaff) setDevCredits(c => Math.max(0, c - 1))
           setLocalEntries(prev => [{ skinId: skin.id, config: savedConfig, createdAt: new Date().toISOString() }, ...prev])
+        } else if (skin.id === 'ltw-topo' && !garageOpen) {
+          setLocalEntries(prev => prev.map(entry => computeConfigHash(entry.skinId, entry.config) === hash
+            ? { ...entry, config: savedConfig }
+            : entry))
         }
       } else {
         const res = await fetch('/api/export/unlock', {
@@ -2282,7 +2287,22 @@ function App() {
                   </label>
                 )}
 
-
+                {activeSkin.id === 'ltw-topo' && (
+                  <fieldset disabled={downloadingSkin} aria-labelledby="studio-glow" className="flex items-center justify-between gap-xs">
+                    <span id="studio-glow" className="ds-label text-paddock-sand">Always glow</span>
+                    {([['nameplateAlwaysOn', 'Name'], ['patternAlwaysOn', 'Lines']] as const).map(([field, label]) => (
+                      <label key={field} className="ds-control inline-flex cursor-pointer items-center gap-xs py-xs text-paddock-chalk"
+                        title={field === 'nameplateAlwaysOn' ? 'Keep your custom name lit without braking' : 'Keep pattern lines lit without braking'}>
+                        <input type="checkbox" className="size-4 cursor-pointer accent-shiba-gold"
+                          checked={!!config[field]} onChange={event => {
+                            const checked = event.currentTarget.checked
+                            setConfig(prev => ({ ...prev, [field]: checked }))
+                          }} />
+                        {label}
+                      </label>
+                    ))}
+                  </fieldset>
+                )}
 
                 {/* 4a. Artist Tools: Preview Custom Skin .ZIP */}
                 {isArtist && !isAdmin && (

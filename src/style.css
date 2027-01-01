@@ -1299,6 +1299,12 @@ button:not(:disabled) {
   #studio-settings { right: 8px; top: 64px; }
 }
 
+@media (max-width: 960px) and (min-height: 601px) {
+  .studio-editor .ds-drawer-body:has(#studio-glow) {
+    max-height: min(57dvh, 100dvh - 320px);
+  }
+}
+
 @media (min-width: 620px) and (max-width: 960px) and (max-height: 600px) {
   .studio-layout {
     padding: 8px;

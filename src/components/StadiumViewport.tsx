@@ -1,7 +1,7 @@
 import React from 'react'
 import { MOOD_PRESETS, type MoodPresetConfig } from '../utils/stadiumMoods'
 import { buildBatchedMapFromGltf, buildBatchedStadiumFromGltf, type SearchlightBeamNode } from '../utils/stadiumGeometry'
-import { createCarEffectsController, evaluateGarageArcPose, type GarageTransitionMode } from '../utils/carEffects'
+import { createCarEffectsController, evaluateGarageArcPose, garagePairPose, type GarageTransitionMode } from '../utils/carEffects'
 import { nameMask, plate, supportsDriverName } from '../utils/driverName'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
@@ -10,6 +10,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import {
+  ALWAYS_ON_TRIGGER_ALPHA,
   BRAKE_CONTOUR_GAIN,
   BRAKE_TRIGGER_ALPHA,
   TOPO_CONTOUR_WHITE,
@@ -80,6 +81,8 @@ interface SharedCarUniforms {
   uMoodEmissiveBoost: { value: number }
   uVehicleLightsOn: { value: number }
   uBrake: { value: number }
+  uNameplateAlwaysOn: { value: boolean }
+  uPatternAlwaysOn: { value: boolean }
   uTime: { value: number }
 }
 
@@ -741,7 +744,7 @@ function buildTrackmaniaPbrMaterial(
   const emissiveTriggerBrake =
     resolvePartEmissiveTrigger(skinId, partPrefix, spec) === 'brake'
 
-  mat.customProgramCacheKey = () => 'tm-pbr-manifest-v20'
+  mat.customProgramCacheKey = () => 'tm-pbr-manifest-v21'
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPbrTex = { value: textures.pbr }
@@ -760,6 +763,7 @@ function buildTrackmaniaPbrMaterial(
     shader.uniforms.uPaintMetalnessScale = { value: spec.paintMetalnessScale ?? 0.52 }
     shader.uniforms.uEmissiveMode = { value: emissiveModeInt }
     shader.uniforms.uEmissiveTriggerBrake = { value: emissiveTriggerBrake ? 1.0 : 0.0 }
+    shader.uniforms.uContourAlwaysOn = partPrefix === 'Details' ? shared.uNameplateAlwaysOn : shared.uPatternAlwaysOn
     shader.uniforms.uNameMask = shared.uNameMask
     shader.uniforms.uNameEnabled = partPrefix === 'Details' ? shared.uNameEnabled : { value: 0 }
     shader.uniforms.uTopoBody = { value: skinId === 'ltw-topo' && partPrefix === 'Skin' ? 1 : 0 }
@@ -826,6 +830,7 @@ function buildTrackmaniaPbrMaterial(
         uniform float uPaintMetalnessScale;
         uniform float uEmissiveMode;
         uniform float uEmissiveTriggerBrake;
+        uniform bool uContourAlwaysOn;
         uniform sampler2D uNameMask;
         uniform float uNameEnabled;
         uniform float uTopoBody;
@@ -1000,9 +1005,10 @@ function buildTrackmaniaPbrMaterial(
           if (onPlate) trigA = tmEm.a;
           bool topoWing = uTopoBody > 0.5 && vTmUv.x >= 0.075 && vTmUv.x < 0.35
             && vTmUv.y >= 0.87 && vTmUv.y < 0.9 && trigA >= 149.5 / 255.0 && trigA <= 160.5 / 255.0;
-          bool brakeContour = topoName || (uEmissiveTriggerBrake > 0.5 && trigA > 0.002 && (trigA <= 110.5 / 255.0 || topoWing));
-          if (brakeContour) {
-            trigA = ${BRAKE_TRIGGER_ALPHA}.0 / 255.0;
+          bool contour = topoName || (uEmissiveTriggerBrake > 0.5 && trigA > 0.002 && (trigA <= 110.5 / 255.0 || topoWing));
+          bool topoContour = topoName || (uTopoBody > 0.5 && contour);
+          if (contour) {
+            trigA = (topoContour && uContourAlwaysOn ? ${ALWAYS_ON_TRIGGER_ALPHA}.0 : ${BRAKE_TRIGGER_ALPHA}.0) / 255.0;
           }
 
           float tmTriggerGate = 0.0;
@@ -1038,14 +1044,13 @@ function buildTrackmaniaPbrMaterial(
           vec3 tmTintSrgb = uIsSolid > 0.5
             ? uColor1Srgb
             : mix(uColor1Srgb, uColor2Srgb, clamp(tmT * 0.85 + 0.15, 0.0, 1.0));
-          bool topoContour = topoName || (uTopoBody > 0.5 && brakeContour);
           if (topoContour) {
             float peak = max(max(tmTintSrgb.r, tmTintSrgb.g), tmTintSrgb.b);
             float chroma = peak - min(min(tmTintSrgb.r, tmTintSrgb.g), tmTintSrgb.b);
             tmTintSrgb = mix(tmTintSrgb, vec3(peak), ${TOPO_GLOW_SOFTENING} * smoothstep(0.1, 0.75, chroma));
-            tmEmStrength = tmEmLuma * mix(0.38 * uVehicleLightsOn, 1.0, uBrake);
+            tmEmStrength = tmEmLuma * (uContourAlwaysOn ? 1.0 : mix(0.38 * uVehicleLightsOn, 1.0, uBrake));
           }
-          vec3 tmTintCol = mix(tmSrgbToLinear(tmTintSrgb), vec3(1.0), brakeContour ? 0.0 : 0.16) * tmEmStrength;
+          vec3 tmTintCol = mix(tmSrgbToLinear(tmTintSrgb), vec3(1.0), contour ? 0.0 : 0.16) * tmEmStrength;
           vec3 tmAuthoredCol = tmSrgbToLinear(tmEm.rgb) * tmTriggerGate;
           float tmEmPaintWeight = uUseColorMask > 0.5
             ? smoothstep(0.01, 0.08, tmGradMask)
@@ -1060,7 +1065,7 @@ function buildTrackmaniaPbrMaterial(
             float keepAuthored = smoothstep(0.06, 0.20, emChroma);
             tmOutEm = mix(tmMaskedTintCol, tmAuthoredCol, keepAuthored);
           }
-          if (brakeContour && !topoContour) tmOutEm *= pow(${BRAKE_CONTOUR_GAIN}, 2.2);
+          if (contour && !topoContour) tmOutEm *= pow(${BRAKE_CONTOUR_GAIN}, 2.2);
           totalEmissiveRadiance = tmOutEm * uGlowIntensity * uMoodEmissiveBoost * 2.35;
 
 
@@ -1191,6 +1196,8 @@ function createCarUniforms(skin: SkinManifest, config: SkinStudioConfig, mood: S
     uMoodEmissiveBoost: { value: MOOD_PRESETS[mood].emissiveBoost },
     uVehicleLightsOn: { value: moodVehicleLightsOn(mood) },
     uBrake: { value: 0 },
+    uNameplateAlwaysOn: { value: !!config.nameplateAlwaysOn },
+    uPatternAlwaysOn: { value: !!config.patternAlwaysOn },
     uTime: { value: 0 },
   }
 }
@@ -1212,6 +1219,8 @@ function updateCarPaint(
   u.uSecondaryMode.value = secondaryModeToInt(config.secondaryMode, Boolean(skin.studio.secondaryZone))
   u.uFinishMode.value = finishToInt(config.finish)
   u.uGlowIntensity.value = skin.studio.supportsGlow ? config.glowIntensity : 1.0
+  u.uNameplateAlwaysOn.value = !!config.nameplateAlwaysOn
+  u.uPatternAlwaysOn.value = !!config.patternAlwaysOn
 
   const irid = config.finish === 'pearlescent' ? 0.85 : 0.0
   for (const mat of finishMaterials) {
@@ -1482,6 +1491,7 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
       lastLiteRenderMs = 0
       softwareNeedsRender = true
     }
+    reducedMotionQuery?.addEventListener('change', wakeRenderLoop)
 
     const markUserOrbitActivity = () => {
       lastUserOrbitMs = performance.now()
@@ -2562,6 +2572,8 @@ varying vec3 vWaterWorldNrm;`
             return tex
           }
           entry.tex = tex
+          // A superseded request can finish after the active skin has already been trimmed.
+          if (!inFlightSkinKey) trimSkinTexCache(activeSkinTextureSet)
           return tex
         })
         .catch((err) => {
@@ -2619,25 +2631,26 @@ varying vec3 vWaterWorldNrm;`
       if (disposed) return
       const hasLowRes = targetSkin.hasLowResTextures
       const has4k = targetSkin.has4kExportTextures
+      const warm = (url?: string, isSrgb = false) => {
+        // Pending loads already count toward the budget. Reserve eviction for explicit skin changes.
+        if (!url || skinTexCache.size >= getMaxSkinTexCache()) return
+        void getCachedOrLoadSkinTex(url, isSrgb, targetTier, hasLowRes, has4k).promise.catch(() => {})
+      }
       const warmPart = (part?: SkinPbrPartManifest) => {
         if (!part) return
-        void getCachedOrLoadSkinTex(part.baseUrl, true, targetTier, hasLowRes, has4k).promise.catch(() => {})
-        if (part.pbrUrl) void getCachedOrLoadSkinTex(part.pbrUrl, false, targetTier, hasLowRes, has4k).promise.catch(() => {})
-        if (part.pbrMaskUrl) void getCachedOrLoadSkinTex(part.pbrMaskUrl, false, targetTier, hasLowRes, has4k).promise.catch(() => {})
-        if (part.colorMaskUrl) void getCachedOrLoadSkinTex(part.colorMaskUrl, false, targetTier, hasLowRes, has4k).promise.catch(() => {})
-        if (part.coatAoUrl) void getCachedOrLoadSkinTex(part.coatAoUrl, false, targetTier, hasLowRes, has4k).promise.catch(() => {})
-        if (part.emissiveUrl) void getCachedOrLoadSkinTex(part.emissiveUrl, false, targetTier, hasLowRes, has4k).promise.catch(() => {})
-        if (part.normalUrl) void getCachedOrLoadSkinTex(part.normalUrl, false, targetTier, hasLowRes, has4k).promise.catch(() => {})
+        warm(part.baseUrl, true)
+        warm(part.pbrUrl)
+        warm(part.pbrMaskUrl)
+        warm(part.colorMaskUrl)
+        warm(part.coatAoUrl)
+        warm(part.emissiveUrl)
+        warm(part.normalUrl)
       }
       warmPart(targetSkin.parts.skin)
       warmPart(targetSkin.parts.details)
       warmPart(targetSkin.parts.wheels)
-      if (targetSkin.parts.glass?.baseUrl) {
-        void getCachedOrLoadSkinTex(targetSkin.parts.glass.baseUrl, true, targetTier, hasLowRes, has4k).promise.catch(() => {})
-      }
-      if (targetSkin.parts.glass?.emissiveUrl) {
-        void getCachedOrLoadSkinTex(targetSkin.parts.glass.emissiveUrl, false, targetTier, hasLowRes, has4k).promise.catch(() => {})
-      }
+      warm(targetSkin.parts.glass?.baseUrl, true)
+      warm(targetSkin.parts.glass?.emissiveUrl)
     }
 
     if (prefetchSkinRef) {
@@ -2880,7 +2893,7 @@ varying vec3 vWaterWorldNrm;`
           const isPair = (neighbors?.length ?? 0) === 1
           neighbors?.forEach(({ skin, config, index, offset }, i) => {
             const slot = new THREE.Group()
-            const pose = evaluateGarageArcPose(offset, isPair)
+            const pose = isPair ? garagePairPose(index, 0) : evaluateGarageArcPose(offset)
             const basePos = new THREE.Vector3(pose.x, 0, pose.z)
             const baseRotY = pose.rotY
             slot.position.copy(basePos)
@@ -2913,7 +2926,8 @@ varying vec3 vWaterWorldNrm;`
 
           disposeSkinGpuResources(prevResources)
           markShadowDirty()
-          if (mapReady) {
+          // Place both cars in their lanes on the next animation frame before drawing the pair.
+          if (mapReady && !isPair) {
             renderer.render(scene, camera)
           }
           wakeRenderLoop()
@@ -2924,6 +2938,7 @@ varying vec3 vWaterWorldNrm;`
           if (disposed || seq !== skinLoadSeq) return
           inFlightSkinKey = null
           inFlightSkinPromise = null
+          trimSkinTexCache(activeSkinTextureSet)
           if (!isBackgroundUpgrade) {
             setLoadError(err instanceof Error ? err.message : 'Failed to load skin assets')
           }
@@ -2977,6 +2992,7 @@ varying vec3 vWaterWorldNrm;`
             }
           }
           activeQualityApplied = nextTier
+          if (!inFlightSkinKey) trimSkinTexCache(activeSkinTextureSet)
         }
 
         if (disposed || qSeq !== qualitySwitchSeq) return
@@ -3370,23 +3386,19 @@ varying vec3 vWaterWorldNrm;`
       )
       effectsAnimating = effectsResult.isAnimating
 
-      if (effectsResult.carOffsetX !== 0 || effectsResult.carOffsetZ !== 0 || effectsResult.carOffsetYaw !== 0) {
-        const yawRad = ((mapMetaRef.current?.carYaw ?? 0) * Math.PI) / 180
-        const cosY = Math.cos(yawRad)
-        const sinY = Math.sin(yawRad)
-        const localX = effectsResult.carOffsetX
-        const localZ = effectsResult.carOffsetZ - 0.02
-        contactShadowMesh.position.set(
-          localX * cosY + localZ * sinY,
-          0.012,
-          -localX * sinY + localZ * cosY
-        )
-        contactShadowMesh.rotation.y = yawRad + effectsResult.carOffsetYaw
+      const yawRad = carRig.rotation.y
+      const cosY = Math.cos(yawRad)
+      const sinY = Math.sin(yawRad)
+      const localX = effectsResult.carOffsetX
+      const localZ = effectsResult.carOffsetZ - 0.02
+      const shadowX = localX * cosY + localZ * sinY
+      const shadowZ = -localX * sinY + localZ * cosY
+      const shadowYaw = yawRad + effectsResult.carOffsetYaw
+      if (contactShadowMesh.position.x !== shadowX || contactShadowMesh.position.z !== shadowZ ||
+          contactShadowMesh.rotation.y !== shadowYaw) {
+        contactShadowMesh.position.set(shadowX, 0.012, shadowZ)
+        contactShadowMesh.rotation.y = shadowYaw
         markShadowDirty()
-      } else {
-        const yawRad = ((mapMetaRef.current?.carYaw ?? 0) * Math.PI) / 180
-        contactShadowMesh.position.set(Math.sin(yawRad) * -0.02, 0.012, Math.cos(yawRad) * -0.02)
-        contactShadowMesh.rotation.y = yawRad
       }
 
       if (liftAnimating) {
@@ -3497,6 +3509,7 @@ varying vec3 vWaterWorldNrm;`
       runtimeHandlesRef.current = null
       cancelAnimationFrame(rafId)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
+      reducedMotionQuery?.removeEventListener('change', wakeRenderLoop)
       resizeObserver.disconnect()
       if (resetCameraRef) {
         resetCameraRef.current = null

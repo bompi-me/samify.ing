@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 
 export interface GarageSlotRef {
+  index: number
   group: THREE.Group
   shadow: THREE.Mesh
   offset: number
@@ -19,6 +20,18 @@ export interface CarEffectsUpdateResult {
 }
 
 const WHEEL_RADIUS = 0.433
+const PAIR_TRAVEL = 1.35
+
+// Each skin keeps its own parking lane, even when the main and side models trade skins.
+export function garagePairPose(index: number, advance: number) {
+  const right = index !== 0
+  const rotY = right ? -0.1 : 0.1
+  return {
+    x: (right ? 3.3 : 0) + Math.sin(rotY) * advance,
+    z: Math.cos(rotY) * (advance - PAIR_TRAVEL),
+    rotY,
+  }
+}
 
 function smootherstep01(t: number): number {
   const x = THREE.MathUtils.clamp(t, 0, 1)
@@ -31,14 +44,7 @@ function smootherstep01(t: number): number {
  *   s = ±1  -> visible side cars (±3.3, 0, -1.35), yaw ∓0.18
  *   s = ±2  -> off-screen staging wings (±9.4, 0, -3.4), yaw ∓0.34
  */
-export function evaluateGarageArcPose(s: number, isPair: boolean): { x: number; z: number; rotY: number } {
-  if (isPair) {
-    return {
-      x: s * 3.3,
-      z: -0.8 * Math.abs(s),
-      rotY: -0.18 * s,
-    }
-  }
+export function evaluateGarageArcPose(s: number): { x: number; z: number; rotY: number } {
   const abs = Math.abs(s)
   const sign = Math.sign(s)
   if (abs <= 1) {
@@ -73,6 +79,7 @@ export function createCarEffectsController() {
   let garageAnimTime = 0
   let garageAnimDir = 0
   let garageAnimPrevEase = 0
+  let pairProgress = 0
   const GARAGE_SLIDE_DURATION = 0.78
   const GARAGE_JUMP_DURATION = 0.68
 
@@ -156,20 +163,52 @@ export function createCarEffectsController() {
     }
 
     // 2. Drive (smooth rolling of all 4 wheels)
-    const targetWheelSpin = drivingTarget ? 26 : 0
-    wheelSpinSpeed = THREE.MathUtils.lerp(
-      wheelSpinSpeed,
-      targetWheelSpin,
-      1 - Math.exp(-safeDt * (drivingTarget ? 4.8 : 2.8))
-    )
-    if (wheelSpinSpeed < 0.05 && !drivingTarget) wheelSpinSpeed = 0
-
-    if (wheelSpinSpeed > 0.01) {
-      animating = true
-      if (allowMotion) {
+    if (!allowMotion || garageSlots.length > 0) {
+      wheelSpinSpeed = 0
+    } else {
+      wheelSpinSpeed = THREE.MathUtils.lerp(
+        wheelSpinSpeed,
+        drivingTarget ? 26 : 0,
+        1 - Math.exp(-safeDt * (drivingTarget ? 4.8 : 2.8))
+      )
+      if (wheelSpinSpeed < 0.05 && !drivingTarget) wheelSpinSpeed = 0
+      if (wheelSpinSpeed > 0.01) {
+        animating = true
         const delta = wheelSpinSpeed * safeDt
         for (const w of frontWheels) w.rotation.x += delta
         for (const w of rearWheels) w.rotation.x += delta
+      }
+    }
+
+    // Two cars roll along separate lanes. Reversing uses the current progress.
+    if (garageSlots.length !== 1) pairProgress = 0
+    if (garageSlots.length < 2) garageAnimActive = false
+    if (garageSlots.length === 1) {
+      const slot = garageSlots[0]
+      const selected = slot.index === 0 ? 1 : 0
+      const step = safeDt / GARAGE_SLIDE_DURATION
+      pairProgress = allowMotion
+        ? THREE.MathUtils.clamp(selected, pairProgress - step, pairProgress + step)
+        : selected
+      const rightAdvance = PAIR_TRAVEL * smootherstep01(pairProgress)
+      const advance = selected ? rightAdvance : PAIR_TRAVEL - rightAdvance
+      const main = garagePairPose(selected, advance)
+      const side = garagePairPose(slot.index, PAIR_TRAVEL - advance)
+      carPosX = main.x
+      carPosZ = main.z
+      carYaw = main.rotY
+      slot.group.visible = true
+      if (pairProgress !== selected) animating = true
+
+      // Absolute wheel angles preserve the spoke positions across a mid-roll reversal.
+      if (slot.group.position.x !== side.x || activeCar?.position.x !== main.x) {
+        slot.group.position.set(side.x, slot.basePos.y, side.z)
+        slot.group.rotation.set(0, side.rotY, 0)
+        for (const w of frontWheels) w.rotation.x = advance / WHEEL_RADIUS
+        for (const w of rearWheels) w.rotation.x = advance / WHEEL_RADIUS
+        slot.group.traverse(obj => {
+          if (obj.name.startsWith('Wheel_')) obj.rotation.x = (PAIR_TRAVEL - advance) / WHEEL_RADIUS
+        })
       }
     }
 
@@ -223,54 +262,33 @@ export function createCarEffectsController() {
         const dEase = Math.max(0, ease - garageAnimPrevEase)
         garageAnimPrevEase = ease
         const dir = garageAnimDir
-        const isPair = garageSlots.length === 1
+        // Outgoing cars start at the previous visible slot and roll off-screen.
+        const centerS = dir * (1 - ease)
+        const centerPose = evaluateGarageArcPose(centerS)
+        carPosX = centerPose.x
+        carPosZ = centerPose.z
+        carYaw = centerPose.rotY
+        carRoll = -dir * Math.sin(ease * Math.PI) * 0.011
 
-        if (isPair) {
-          // 2-car garage: center and right slot swap cleanly along a smooth arc
-          const pCenter = evaluateGarageArcPose(1 - ease, true)
-          const pSide = evaluateGarageArcPose(ease, true)
-          carPosX = pCenter.x
-          carPosZ = pCenter.z + Math.sin(ease * Math.PI) * 0.35
-          carYaw = pCenter.rotY
-          const wheelDelta = (3.4 * dEase) / WHEEL_RADIUS
-          for (const w of frontWheels) w.rotation.x += wheelDelta
-          for (const w of rearWheels) w.rotation.x += wheelDelta
+        const centerWheelDelta = (3.6 * dEase) / WHEEL_RADIUS
+        for (const w of frontWheels) w.rotation.x += centerWheelDelta
+        for (const w of rearWheels) w.rotation.x += centerWheelDelta
 
-          const slot = garageSlots[0]
-          slot.group.visible = true
-          slot.group.position.set(pSide.x, slot.basePos.y, pSide.z - Math.sin(ease * Math.PI) * 0.35)
-          slot.group.rotation.set(0, pSide.rotY, 0)
-          rollObjectWheels(slot.group, -wheelDelta)
-        } else {
-          // 3+ car garage: every car glides continuously along slot coordinate s from (offset + dir) -> offset
-          // Outgoing 3rd car (offset = -2 * dir) starts at -dir (exact previous visible side slot) and rolls off-screen!
-          const centerS = dir * (1 - ease)
-          const centerPose = evaluateGarageArcPose(centerS, false)
-          carPosX = centerPose.x
-          carPosZ = centerPose.z
-          carYaw = centerPose.rotY
-          carRoll = -dir * Math.sin(ease * Math.PI) * 0.011
-
-          const centerWheelDelta = (3.6 * dEase) / WHEEL_RADIUS
-          for (const w of frontWheels) w.rotation.x += centerWheelDelta
-          for (const w of rearWheels) w.rotation.x += centerWheelDelta
-
-          for (const slot of garageSlots) {
-            const startS = slot.offset + dir
-            // The far-side staging slot in the direction of motion (+2*dir) starts at ±3 (off-screen) and stays hidden
-            if (Math.abs(startS) > 2.01) {
-              slot.group.visible = false
-              continue
-            }
-            const curS = THREE.MathUtils.lerp(startS, slot.offset, ease)
-            const pose = evaluateGarageArcPose(curS, false)
-            slot.group.visible = true
-            slot.group.position.set(pose.x, slot.basePos.y, pose.z)
-            slot.group.rotation.set(0, pose.rotY, -dir * Math.sin(ease * Math.PI) * 0.009)
-            slot.group.scale.setScalar(1)
-            const distMul = Math.abs(slot.offset) === 2 || Math.abs(startS) === 2 ? 1.55 : 1.0
-            rollObjectWheels(slot.group, centerWheelDelta * distMul * (slot.offset === -dir ? -0.85 : 1.0))
+        for (const slot of garageSlots) {
+          const startS = slot.offset + dir
+          // The far-side staging slot in the direction of motion (+2*dir) starts at ±3 (off-screen) and stays hidden
+          if (Math.abs(startS) > 2.01) {
+            slot.group.visible = false
+            continue
           }
+          const curS = THREE.MathUtils.lerp(startS, slot.offset, ease)
+          const pose = evaluateGarageArcPose(curS)
+          slot.group.visible = true
+          slot.group.position.set(pose.x, slot.basePos.y, pose.z)
+          slot.group.rotation.set(0, pose.rotY, -dir * Math.sin(ease * Math.PI) * 0.009)
+          slot.group.scale.setScalar(1)
+          const distMul = Math.abs(slot.offset) === 2 || Math.abs(startS) === 2 ? 1.55 : 1.0
+          rollObjectWheels(slot.group, centerWheelDelta * distMul * (slot.offset === -dir ? -0.85 : 1.0))
         }
 
         if (rawT >= 1) {
@@ -280,7 +298,7 @@ export function createCarEffectsController() {
           animating = true
         }
       }
-    } else if (garageSlots.length > 0) {
+    } else if (garageSlots.length > 1) {
       // Ensure off-screen staging slots (-2 / +2) stay hidden at rest
       for (const slot of garageSlots) {
         slot.group.visible = Math.abs(slot.offset) <= 1

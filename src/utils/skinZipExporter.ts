@@ -14,6 +14,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import {
+  ALWAYS_ON_TRIGGER_ALPHA,
   BRAKE_CONTOUR_GAIN,
   BRAKE_TRIGGER_ALPHA,
   STADIUM_CAR_MODEL_URL,
@@ -384,6 +385,9 @@ function buildPartEmissiveDds(
   const [c2r, c2g, c2b] = parseHexToSrgb01(config.colors[1])
   const isSolid = config.mode === 'solid'
   const glowScale = Math.max(0, Math.min(2, config.glowIntensity))
+  const alwaysOn = (topoBody && config.patternAlwaysOn) || (topoName && config.nameplateAlwaysOn)
+  const contourAlpha = alwaysOn ? ALWAYS_ON_TRIGGER_ALPHA : BRAKE_TRIGGER_ALPHA
+  const contourGain = alwaysOn ? 1 : BRAKE_CONTOUR_GAIN
 
   for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
     const er = emissiveRgba[i]
@@ -407,16 +411,15 @@ function buildPartEmissiveDds(
 
     const rawMask = paintMask[p]
     // Include feathered contour edges below 97. Paint coverage must never override higher light codes.
-    const brakeContour = (emissiveTrigger === 'brake' && ea <= 110) ||
+    const contour = (emissiveTrigger === 'brake' && ea <= 110) ||
       (topoName && onNamePlate(p % size, Math.floor(p / size), size))
-    const outAlpha = brakeContour ? BRAKE_TRIGGER_ALPHA : ea
-    const intensity = brakeContour ? glowScale * BRAKE_CONTOUR_GAIN : glowScale
+    const outAlpha = contour ? contourAlpha : ea
+    const intensity = contour ? glowScale * contourGain : glowScale
 
     if (emissiveMode === 'authored') {
       outRgba[i] = Math.min(255, Math.max(0, Math.round(er * intensity)))
       outRgba[i + 1] = Math.min(255, Math.max(0, Math.round(eg * intensity)))
       outRgba[i + 2] = Math.min(255, Math.max(0, Math.round(eb * intensity)))
-      // Preserve Trackmania discrete alpha trigger code (or remap body pattern to brake code 3).
       outRgba[i + 3] = outAlpha
       continue
     }
@@ -426,14 +429,14 @@ function buildPartEmissiveDds(
     let tr = c1r + (c2r - c1r) * t
     let tg = c1g + (c2g - c1g) * t
     let tb = c1b + (c2b - c1b) * t
-    if (brakeContour && (topoBody || topoName)) {
+    if (contour && (topoBody || topoName)) {
       const peak = Math.max(tr, tg, tb)
       const soften = TOPO_GLOW_SOFTENING * smoothstep(0.1, 0.75, peak - Math.min(tr, tg, tb))
       tr += (peak - tr) * soften
       tg += (peak - tg) * soften
       tb += (peak - tb) * soften
     }
-    const white = brakeContour ? 0 : 0.16
+    const white = contour ? 0 : 0.16
     tr = (tr * (1 - white) + white) * luma01
     tg = (tg * (1 - white) + white) * luma01
     tb = (tb * (1 - white) + white) * luma01
@@ -462,7 +465,6 @@ function buildPartEmissiveDds(
     outRgba[i] = rr
     outRgba[i + 1] = rg
     outRgba[i + 2] = rb
-    // Preserve Trackmania discrete alpha trigger code (or remap body pattern to brake code 3).
     outRgba[i + 3] = outAlpha
   }
 
