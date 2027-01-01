@@ -54,12 +54,12 @@ export function ConfirmDownloadModal({
         </div>
 
         <div className="flex flex-col gap-xs rounded-md border border-white/10 bg-carbon-well p-sm">
-          <div className="flex items-center justify-between gap-sm">
+          <div className="flex flex-wrap items-center justify-between gap-sm">
             <span className="ds-control text-paddock-chalk">{skinName}</span>
             <span className="ds-telemetry text-paddock-sand">
               {config.mode === 'solid'
                 ? config.colors[0].toUpperCase()
-                : `${config.colors[0].toUpperCase()} → ${config.colors[1].toUpperCase()} · ${Math.min(180, Math.max(0, config.angle))}°`}
+                : `${config.colors[0].toUpperCase()} → ${config.colors[1].toUpperCase()} · ${config.angle}° · ${config.gradientOffset ?? 0}%`}
             </span>
           </div>
           <div
@@ -69,7 +69,7 @@ export function ConfirmDownloadModal({
               background:
                 config.mode === 'solid'
                   ? config.colors[0]
-                  : `linear-gradient(90deg, ${config.colors[0]} 0%, ${config.colors[1]} 100%)`,
+                  : `linear-gradient(90deg, ${config.colors[0]} ${config.gradientOffset ?? 0}%, ${config.colors[1]} ${100 + (config.gradientOffset ?? 0)}%)`,
             }}
           />
         </div>
@@ -82,7 +82,7 @@ export function ConfirmDownloadModal({
             </span>
           </div>
           <p className="ds-micro m-0 font-normal text-paddock-sand">
-            Re-downloading this exact color and angle setup later is free.
+            Re-downloading with the same colors, angle and position is free.
           </p>
         </div>
 

@@ -15,8 +15,10 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import {
   BRAKE_CONTOUR_GAIN,
+  BRAKE_TRIGGER_ALPHA,
   STADIUM_CAR_MODEL_URL,
   TOPO_CONTOUR_WHITE,
+  TOPO_GLOW_SOFTENING,
   resolve4kExportTextureUrl,
   resolvePartEmissiveTrigger,
   type GlassEmissiveMode,
@@ -269,7 +271,7 @@ function buildIconDds(config: SkinStudioConfig): Uint8Array {
         continue
       }
       const edgeAlpha = dist > 0.96 ? Math.max(0, (1.02 - dist) / 0.06) : 1
-      const t = Math.max(0, Math.min(1, (nx * dirX + ny * dirY) * 0.5 + 0.5))
+      const t = Math.max(0, Math.min(1, (nx * dirX + ny * dirY) * 0.5 + 0.5 - (config.gradientOffset ?? 0) / 100))
       const rim = dist > 0.88 && dist <= 0.96 ? 0.22 : 0
       const r = Math.min(1, c1r + (c2r - c1r) * t + rim)
       const g = Math.min(1, c1g + (c2g - c1g) * t + rim)
@@ -291,6 +293,7 @@ function computeGradientTArray(
   valueRamp: [number, number],
   projectionMode: number,
   angleRad: number,
+  offset: number,
   spatialGrid: UvSpatialGrid | null
 ): { artistT: Float32Array; finalT: Float32Array } {
   const pixelCount = size * size
@@ -325,7 +328,7 @@ function computeGradientTArray(
       const p = rowOff + x
       const aT = artistT[p]
       if (!spatialGrid) {
-        finalT[p] = aT
+        finalT[p] = Math.max(0, Math.min(1, aT - offset))
       } else {
         const fx = x * gridScale
         const gx0 = Math.min(gridMax, fx | 0)
@@ -349,7 +352,7 @@ function computeGradientTArray(
           spatialGrid.sy[i10] * w10 +
           spatialGrid.sy[i01] * w01 +
           spatialGrid.sy[i11] * w11
-        const spT = Math.max(0, Math.min(1, (spX * dirX + spY * dirY) * 0.5 + 0.5))
+        const spT = Math.max(0, Math.min(1, (spX * dirX + spY * dirY) * 0.5 + 0.5 - offset))
         if (projectionMode >= 1.5) {
           finalT[p] = Math.max(0, Math.min(1, spT + (aT - 0.5) * 0.16))
         } else {
@@ -372,7 +375,8 @@ function buildPartEmissiveDds(
   hasDedicatedColorMask: boolean,
   isStaticPart = false,
   emissiveTrigger: PartEmissiveTrigger = 'authored',
-  topoName = false
+  topoName = false,
+  topoBody = false
 ): Uint8Array {
   const pixelCount = size * size
   const outRgba = new Uint8Array(pixelCount * 4)
@@ -405,7 +409,7 @@ function buildPartEmissiveDds(
     // Include feathered contour edges below 97. Paint coverage must never override higher light codes.
     const brakeContour = (emissiveTrigger === 'brake' && ea <= 110) ||
       (topoName && onNamePlate(p % size, Math.floor(p / size), size))
-    const outAlpha = brakeContour ? 3 : ea
+    const outAlpha = brakeContour ? BRAKE_TRIGGER_ALPHA : ea
     const intensity = brakeContour ? glowScale * BRAKE_CONTOUR_GAIN : glowScale
 
     if (emissiveMode === 'authored') {
@@ -422,6 +426,13 @@ function buildPartEmissiveDds(
     let tr = c1r + (c2r - c1r) * t
     let tg = c1g + (c2g - c1g) * t
     let tb = c1b + (c2b - c1b) * t
+    if (brakeContour && (topoBody || topoName)) {
+      const peak = Math.max(tr, tg, tb)
+      const soften = TOPO_GLOW_SOFTENING * smoothstep(0.1, 0.75, peak - Math.min(tr, tg, tb))
+      tr += (peak - tr) * soften
+      tg += (peak - tg) * soften
+      tb += (peak - tb) * soften
+    }
     const white = brakeContour ? 0 : 0.16
     tr = (tr * (1 - white) + white) * luma01
     tg = (tg * (1 - white) + white) * luma01
@@ -673,6 +684,7 @@ async function compilePbrPartDdsFiles(
     skin.studio.valueRamp,
     projInt,
     angleRad,
+    (config.gradientOffset ?? 0) / 100,
     spatialGrid
   )
 
@@ -914,7 +926,8 @@ async function compilePbrPartDdsFiles(
         hasDedicatedColorMask,
         !part.paintable,
         trigger,
-        topoName
+        topoName,
+        topoBody
       ),
     })
   }

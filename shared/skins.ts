@@ -39,6 +39,7 @@ export interface SkinStudioConfig {
   colors: [string, string]
   mode: ColorMode
   angle: number
+  gradientOffset?: number
   projection: ProjectionMode
   secondaryMode: SecondaryZoneMode
   secondaryColor: string
@@ -280,6 +281,9 @@ export function isStandardSkin(skin: SkinManifest | null | undefined): boolean {
 
 // The game amplifies brake RGB much more than the original continuous glow.
 export const BRAKE_CONTOUR_GAIN = 0.4
+export const BRAKE_TRIGGER_ALPHA = 3
+// Lift weak channels toward the strongest one without brightening black contours.
+export const TOPO_GLOW_SOFTENING = 0.45
 // Pale ink keeps Topo Flow readable even when the brake layer is off.
 export const TOPO_CONTOUR_WHITE = 0.23
 
