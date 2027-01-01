@@ -124,7 +124,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({ open, onClose }) => {
               in with Twitch OAuth (<code className="text-paddock-chalk">user:read:subscriptions</code>)
               verifies your subscription to <strong className="text-paddock-chalk">Samifying</strong>{' '}
               and stores your Twitch user ID, username, display name, avatar URL, subscription tier,
-              credit ledger, and unlocked skin hashes in Cloudflare D1 to provide subscriber skin
+              credit ledger, and unlocked skin settings (excluding driver names) in Cloudflare D1 to provide subscriber skin
               access (Art. 6(1)(b) GDPR). Skin <code className="text-paddock-chalk">.zip</code>{' '}
               files are generated locally in your browser.
             </p>

@@ -29,6 +29,7 @@ import {
   listMergedSkins,
 } from './skins'
 import { jsonResponse, type WorkerEnv } from './types'
+import { computeConfigHash, readGarageConfig, type GarageEntry } from '../shared/garage'
 
 const SKIN_TEXTURE_4K_ROUTE = /^\/api\/skins\/([^/]+)\/textures\/4k\/([^/]+)$/
 const SKIN_TEXTURE_1K_ROUTE = /^\/api\/skins\/([^/]+)\/textures\/1k\/([^/]+)$/
@@ -411,6 +412,29 @@ async function handleApiRequest(
     })
   }
 
+  if (method === 'GET' && pathname === '/api/export/history') {
+    const session = await getAuthSession(request, env)
+    if (!session.authenticated || !session.user) return jsonResponse({ error: 'Sign in with Twitch.' }, 401)
+    if (!session.siteUnlocked) return jsonResponse({ error: 'Studio access required.' }, 403)
+    if (!env.DB) return jsonResponse({ error: 'Garage unavailable.' }, 503)
+
+    const { results } = await env.DB.prepare(
+      'SELECT skin_id, config_hash, config_json, created_at FROM skin_exports WHERE twitch_id = ?1 ORDER BY created_at DESC'
+    ).bind(session.user.id).all<{ skin_id: string; config_hash: string; config_json: string; created_at: string }>()
+    const entries: GarageEntry[] = []
+    for (const row of results) {
+      try {
+        const config = readGarageConfig(JSON.parse(row.config_json))
+        if (config && computeConfigHash(row.skin_id, config) === row.config_hash) {
+          entries.push({ skinId: row.skin_id, config, createdAt: row.created_at })
+        }
+      } catch {
+        // A malformed legacy entry must not hide the rest of the garage.
+      }
+    }
+    return jsonResponse({ entries })
+  }
+
   if (method === 'POST' && pathname === '/api/export/unlock') {
     const session = await getAuthSession(request, env)
     if (!session.authenticated || !session.user) {
@@ -428,9 +452,9 @@ async function handleApiRequest(
       )
     }
 
-    let body: { skinId?: string; configHash?: string; config?: unknown }
+    let body: { skinId?: string; configHash?: string; config?: unknown; onlyIfUnlocked?: boolean }
     try {
-      body = (await request.json()) as { skinId?: string; configHash?: string; config?: unknown }
+      body = (await request.json()) as typeof body
     } catch {
       return jsonResponse({ error: 'Invalid JSON body.' }, 400)
     }
@@ -460,11 +484,8 @@ async function handleApiRequest(
     }
 
     if (!env.DB) {
-      return jsonResponse({
-        ok: true,
-        credits: Math.max(0, (session.credits ?? 1) - (isStaff ? 0 : 1)),
-        alreadyUnlocked: true,
-      })
+      if (!isStaff) return jsonResponse({ error: 'Could not verify unlocks. Please try again later.' }, 503)
+      return jsonResponse({ ok: true, credits: session.credits ?? 0, alreadyUnlocked: true })
     }
 
     const twitchId = session.user.id
@@ -483,6 +504,13 @@ async function handleApiRequest(
       })
     }
 
+    if (body.onlyIfUnlocked) {
+      return jsonResponse({ error: 'This setup is no longer unlocked. Refresh My Garage.' }, 409)
+    }
+    const config = readGarageConfig(body.config)
+    if (!targetSkin || !config || computeConfigHash(skinId, config) !== configHash) {
+      return jsonResponse({ error: 'Invalid skin setup. Reload the studio and try again.' }, 400)
+    }
     const currentCredits = session.credits ?? 0
     if (currentCredits <= 0) {
       return jsonResponse({ error: 'Not enough download credits.' }, 403)
@@ -508,7 +536,7 @@ async function handleApiRequest(
           twitchId,
           skinId,
           configHash,
-          JSON.stringify(body.config ?? {}),
+          JSON.stringify(config),
           nowIso
         ),
     ])
