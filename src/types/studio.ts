@@ -27,7 +27,7 @@ export type {
   UserRole,
 } from '../../shared/skins'
 
-export type CameraPreset = 'hero' | 'top' | 'rear' | 'underbody' | 'wide' | 'stadium'
+export type CameraPreset = 'hero' | 'garage' | 'pair' | 'lineup' | 'front' | 'side' | 'cockpit' | 'top' | 'rear' | 'underbody' | 'wide' | 'stadium'
 
 export type StadiumMood = 'sunrise' | 'day' | 'sunset' | 'night'
 

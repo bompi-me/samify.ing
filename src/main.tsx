@@ -10,6 +10,7 @@ import './style.css'
 
 import {
   AlertTriangle,
+  Aperture,
   ArrowLeftRight,
   Camera,
   Check,
@@ -20,11 +21,14 @@ import {
   Dices,
   Download,
   ExternalLink,
+  Warehouse,
   LockKeyhole,
   RefreshCw,
   RotateCcw,
   Save,
   Shield,
+  SlidersHorizontal,
+  Square,
   Upload,
   X,
 } from 'lucide-react'
@@ -47,9 +51,12 @@ import {
 } from '../shared/skins'
 import { AutoFitSkinTitle } from './components/ui/AutoFitSkinTitle'
 import { ConfirmDownloadModal } from './components/ConfirmDownloadModal'
+import { Garage } from './components/Garage'
+import { computeConfigHash, type GarageEntry } from '../shared/garage'
 import { LegalModal } from './components/LegalModal'
 import { SkinUploaderModal } from './components/SkinUploaderModal'
 import { WelcomeModal } from './components/WelcomeModal'
+import { CAMERA_VIEW_OPTIONS, PreviewControls } from './components/PreviewControls'
 import { StadiumViewport } from './components/StadiumViewport'
 import { AccountPill } from './components/ui/AccountPill'
 import { ChamferFrame } from './components/ui/ChamferFrame'
@@ -61,6 +68,7 @@ import { TelemetrySlider } from './components/ui/TelemetrySlider'
 import type {
   AuthSessionResponse,
   BroadcasterSyncStatus,
+  CameraPreset,
   ColorMode,
   ExportStatusResponse,
   MapCameraPresetOverride,
@@ -111,6 +119,13 @@ const QUALITY_OPTIONS: ReadonlyArray<SegmentedOption<QualityTier>> = [
   { value: 'lite', label: 'Low' },
   { value: 'high', label: 'High' },
 ]
+
+const IDLE_ORBIT_OPTIONS: ReadonlyArray<SegmentedOption<'off' | 'on'>> = [
+  { value: 'off', label: 'Off' },
+  { value: 'on', label: 'On' },
+]
+
+const IDLE_ORBIT_KEY = 'samify_idle_orbit_v1'
 
 const STUDIO_TIER_OPTIONS: ReadonlyArray<SegmentedOption<SkinCatalogTier>> = [
   { value: 'custom', label: 'Premium' },
@@ -170,15 +185,6 @@ const DEFAULT_STADIUM_META: MapMetaConfig = {
   carPitch: 0,
   carRoll: 0,
   mapUrl: '/models/map.glb',
-}
-
-function computeConfigHash(skinId: string, cfg: SkinStudioConfig): string {
-  const c0 = cfg.colors[0].toUpperCase()
-  if (cfg.mode === 'solid') {
-    return `${skinId}:solid:${c0}`
-  }
-  const c1 = cfg.colors[1].toUpperCase()
-  return `${skinId}:gradient:${c0}:${c1}:${cfg.angle}`
 }
 
 function readInitialQualityPreference(search: string): QualityPreference {
@@ -280,6 +286,7 @@ function App() {
   )
 
   const [detectedQuality] = React.useState(() => detectRecommendedQualityTier())
+  const initialSoftwareWebGl = detectedQuality.isSoftwareRenderer
   const [softwareWebGl, setSoftwareWebGl] = React.useState<boolean>(
     () => detectedQuality.isSoftwareRenderer
   )
@@ -314,9 +321,49 @@ function App() {
 
   const [legalOpen, setLegalOpen] = React.useState(false)
 
-  const [panelOpen, setPanelOpen] = React.useState<boolean>(() =>
-    typeof window === 'undefined' ? true : window.innerWidth >= 640
-  )
+  const [panelOpen, setPanelOpen] = React.useState(true)
+  const [cameraView, setCameraView] = React.useState<CameraPreset>('hero')
+  const [braking, setBraking] = React.useState(false)
+  const [driving, setDriving] = React.useState(false)
+  const [showcase, setShowcase] = React.useState(false)
+  const [photoMode, setPhotoMode] = React.useState(false)
+  const [photoFlash, setPhotoFlash] = React.useState(false)
+  const [photoSaved, setPhotoSaved] = React.useState(false)
+  const [diceTick, setDiceTick] = React.useState(0)
+  const [swapTick, setSwapTick] = React.useState(0)
+  const [resetTick, setResetTick] = React.useState(0)
+  const [idleOrbit, setIdleOrbit] = React.useState<boolean>(() => {
+    if (typeof window === 'undefined') return true
+    try {
+      return window.localStorage.getItem(IDLE_ORBIT_KEY) !== '0'
+    } catch {
+      return true
+    }
+  })
+  const studioFrame = React.useRef<HTMLDivElement>(null)
+  const settings = React.useRef<HTMLDivElement>(null)
+  const photoViewsRef = React.useRef<HTMLDivElement>(null)
+  const stopShowcase = React.useCallback(() => setShowcase(false), [])
+  const exitPhotoMode = React.useCallback(() => setPhotoMode(false), [])
+
+  const handleSetIdleOrbit = React.useCallback((next: 'off' | 'on') => {
+    const enabled = next === 'on'
+    setIdleOrbit(enabled)
+    try {
+      window.localStorage.setItem(IDLE_ORBIT_KEY, enabled ? '1' : '0')
+    } catch {
+      // Ignore storage errors
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (!showcase) return
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') stopShowcase()
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [showcase, stopShowcase])
   const [sceneAdminOpen, setSceneAdminOpen] = React.useState<boolean>(
     () => initialParams.get('map') === '1'
   )
@@ -343,10 +390,44 @@ function App() {
   const [downloadingSkin, setDownloadingSkin] = React.useState(false)
   const [downloadStep, setDownloadStep] = React.useState<string | null>(null)
   const [confirmDownloadOpen, setConfirmDownloadOpen] = React.useState(false)
+  const [garageOpen, setGarageOpen] = React.useState(false)
+  const [garageIndex, setGarageIndex] = React.useState(0)
+  const [garageSwitch, setGarageSwitch] = React.useState<{ seq: number; dir: number }>({ seq: 0, dir: 0 })
+  const [remoteEntries, setGarageEntries] = React.useState<GarageEntry[] | null>(null)
+  const [garageFailed, setGarageFailed] = React.useState(false)
+  const [localEntries, setLocalEntries] = React.useState<GarageEntry[]>([])
+  const [downloadError, setDownloadError] = React.useState<{ hash: string; message: string } | null>(null)
+  const [downloadSuccess, setDownloadSuccess] = React.useState<{ hash: string; skinName: string } | null>(null)
+
+  React.useEffect(() => {
+    if (!downloadSuccess) return
+    const timer = window.setTimeout(() => setDownloadSuccess(null), 2800)
+    return () => window.clearTimeout(timer)
+  }, [downloadSuccess])
+
+  React.useEffect(() => {
+    if (!photoFlash) return
+    const timer = window.setTimeout(() => setPhotoFlash(false), 260)
+    return () => window.clearTimeout(timer)
+  }, [photoFlash])
+
+  React.useEffect(() => {
+    if (!photoSaved) return
+    const timer = window.setTimeout(() => setPhotoSaved(false), 1800)
+    return () => window.clearTimeout(timer)
+  }, [photoSaved])
+
+  React.useEffect(() => {
+    setUnlockedHashes(new Set())
+    setGarageEntries(null)
+    setGarageOpen(false)
+    setDownloadError(null)
+  }, [session?.user?.id])
 
   const resetCameraRef = React.useRef<(() => void) | null>(null)
   const captureCameraRef = React.useRef<(() => MapCameraPresetOverride | null) | null>(null)
-  const prefetchSkinRef = React.useRef<((skin: SkinManifest) => void) | null>(null)
+  const captureScreenshotRef = React.useRef<(() => Promise<Blob | null>) | null>(null)
+  const prefetchSkinRef = React.useRef<((skin: SkinManifest, preferredTier?: QualityTier) => void) | null>(null)
   const mapGlbInputRef = React.useRef<HTMLInputElement | null>(null)
 
   const [uploaderOpen, setUploaderOpen] = React.useState<boolean>(
@@ -358,12 +439,13 @@ function App() {
 
   const [mood, setMood] = React.useState<StadiumMood>('sunset')
 
-  const [exportStatus, setExportStatus] = React.useState<ExportStatusResponse | null>(null)
+  const [lastStatus, setExportStatus] = React.useState<(ExportStatusResponse & { hash: string }) | null>(null)
 
   const configHash = React.useMemo(
     () => computeConfigHash(activeSkin.id, config),
     [activeSkin.id, config]
   )
+  const exportStatus = lastStatus?.hash === configHash ? lastStatus : null
 
   React.useEffect(() => {
     return () => {
@@ -494,8 +576,8 @@ function App() {
       )
         .then((res) => (res.ok ? (res.json() as Promise<ExportStatusResponse>) : null))
         .then((status) => {
-          if (status) {
-            setExportStatus(status)
+          if (status && !controller.signal.aborted) {
+            setExportStatus({ ...status, hash: configHash })
             if (status.alreadyUnlocked) {
               setUnlockedHashes((prev) => {
                 if (prev.has(configHash)) return prev
@@ -514,7 +596,7 @@ function App() {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [activeSkin, configHash, session?.authenticated, session?.isSubscriber, unlockedHashes])
+  }, [activeSkin, configHash, session?.authenticated, session?.user?.id, session?.isSubscriber, unlockedHashes])
 
   React.useEffect(() => {
     if (!sceneSaveStatus) return
@@ -686,6 +768,7 @@ function App() {
   }
 
   const swapColors = () => {
+    setSwapTick((n) => n + 1)
     setConfig((prev) => ({
       ...prev,
       colors: [prev.colors[1], prev.colors[0]],
@@ -693,6 +776,7 @@ function App() {
   }
 
   const randomizeColors = () => {
+    setDiceTick((n) => n + 1)
     const hslToHex = (h: number, s: number, l: number): string => {
       const sNorm = s / 100
       const lNorm = l / 100
@@ -732,11 +816,13 @@ function App() {
   }
 
   const resetAll = () => {
+    setResetTick((n) => n + 1)
     setConfig({ ...activeSkin.studio.defaults })
   }
 
-  const handleResetCamera = () => {
-    resetCameraRef.current?.()
+  const selectCamera = (view: CameraPreset) => {
+    if (view === cameraView) resetCameraRef.current?.()
+    else setCameraView(view)
   }
 
   const showDevTools =
@@ -919,71 +1005,215 @@ function App() {
   const activeSkinIsStandard = isStandardSkin(activeSkin)
   const isConfigUnlocked = activeSkinIsStandard
     ? Boolean(effectiveSession?.authenticated && (isStaff || effectiveSession?.isSubscriber))
-    : Boolean(exportStatus?.alreadyUnlocked) || unlockedHashes.has(configHash)
+    : unlockedHashes.has(configHash)
   const requiresCreditSpend = !activeSkinIsStandard && !isConfigUnlocked && !isStaff
 
-  const handleDownloadSkin = async () => {
-    if (!effectiveSession?.authenticated || downloadingSkin || driverNameError) return
-    if (activeSkinIsStandard) {
-      if (!isStaff && !effectiveSession?.isSubscriber) return
-    } else if (!isStaff && !isConfigUnlocked && activeCredits <= 0) {
-      return
+  const localGarage = IS_LOCAL_DEV && !session?.configured
+  const localTopo = getSkinById('ltw-topo', remoteSkins)
+  React.useEffect(() => {
+    if (!IS_LOCAL_DEV || session?.configured !== false || !localTopo) return
+    const defaults = localTopo.studio.defaults
+    const setups: SkinStudioConfig[] = [
+      { ...defaults, colors: ['#00E5FF', '#102451'], angle: 45 },
+      { ...defaults, colors: ['#FF4C12', '#FFCA45'], angle: 135, gradientOffset: 15 },
+      { ...defaults, colors: ['#A14CFF', '#FF2585'], angle: 90, gradientOffset: -10 },
+      { ...defaults, colors: ['#001EFF', '#000000'], angle: 45 },
+      { ...defaults, colors: ['#C6FF00', '#005842'], angle: 0, gradientOffset: 25 },
+      { ...defaults, colors: ['#FF173D', '#FF173D'], mode: 'solid' },
+      { ...defaults, colors: ['#FAFAFA', '#22252B'], angle: 180 },
+      { ...defaults, colors: ['#22FFC2', '#6222FF'], angle: 110, gradientOffset: -25 },
+      { ...defaults, colors: ['#FFB000', '#FFB000'], mode: 'solid' },
+      { ...defaults, colors: ['#ED2478', '#39112C'], angle: 60, gradientOffset: 10 },
+    ]
+    const createdAt = new Date().toISOString()
+    const entries = setups.map(config => ({ skinId: localTopo.id, config, createdAt }))
+    const hashes = new Set(setups.map(config => computeConfigHash(localTopo.id, config)))
+    setLocalEntries(prev => [...prev.filter(e => !hashes.has(computeConfigHash(e.skinId, e.config))), ...entries])
+    setUnlockedHashes(prev => new Set([...prev, ...hashes]))
+  }, [localTopo, session?.configured])
+
+  const garageEntries = localGarage ? localEntries : remoteEntries
+  const garageEntry = garageOpen ? garageEntries?.[garageIndex] : undefined
+  const garageSkin = getSkinById(garageEntry?.skinId, customCatalog)
+  const garageHash = garageEntry && computeConfigHash(garageEntry.skinId, garageEntry.config)
+  const garageNeighbors = React.useMemo(() => {
+    if (!garageSkin || !garageEntries || garageEntries.length < 2) return
+    const count = garageEntries.length
+    const offsets = count === 2 ? [1] : [-1, 1]
+    return offsets.flatMap(offset => {
+      const index = (garageIndex + offset + count) % count
+      const { skinId, config } = garageEntries[index]
+      const skin = getSkinById(skinId, customCatalog)
+      return skin && skin.modelUrl === garageSkin.modelUrl ? [{ skin, config, index }] : []
+    })
+  }, [garageSkin, garageEntries, garageIndex, customCatalog])
+
+  // Stagger-prefetch 1K previews for Standard skins so clicking any colorway or toggling Black/White feels instant
+  React.useEffect(() => {
+    if (!isSiteUnlocked || studioTier !== 'standard' || standardFamilies.length === 0) return
+    const queue: SkinManifest[] = []
+    const seen = new Set<string>([skinId])
+
+    // First priority: opposite Black/White variant of the currently active Standard family
+    if (activeStandardFamily) {
+      const oppVariant: StandardSkinVariant = standardVariant === 'black' ? 'white' : 'black'
+      const oppId = resolveStandardFamilySkinId(activeStandardFamily, oppVariant)
+      const oppSkin = catalog.find((s) => s.id === oppId)
+      if (oppSkin && !seen.has(oppSkin.id)) {
+        seen.add(oppSkin.id)
+        queue.push(oppSkin)
+      }
     }
 
+    // Next: all other families for the currently selected variant
+    for (const fam of standardFamilies) {
+      const id = resolveStandardFamilySkinId(fam, standardVariant)
+      if (seen.has(id)) continue
+      const target = catalog.find((s) => s.id === id)
+      if (target) {
+        seen.add(id)
+        queue.push(target)
+      }
+    }
+
+    if (queue.length === 0) return
+    let idx = 0
+    let timer = 0
+    const pump = () => {
+      const batchEnd = Math.min(queue.length, idx + 2)
+      for (; idx < batchEnd; idx++) {
+        const s = queue[idx]
+        prefetchSkinRef.current?.(s, s.hasLowResTextures ? 'lite' : qualityTier)
+      }
+      if (idx < queue.length) {
+        timer = window.setTimeout(pump, 140)
+      }
+    }
+    timer = window.setTimeout(pump, 90)
+    return () => window.clearTimeout(timer)
+  }, [isSiteUnlocked, studioTier, standardFamilies, standardVariant, activeStandardFamily, catalog, skinId, qualityTier])
+
+  const openGarage = () => {
+    setBraking(false)
+    setDriving(false)
+    setPhotoMode(false)
+    setShowcase(false)
+    setGarageIndex(0)
+    setGarageSwitch({ seq: 0, dir: 0 })
+    setGarageEntries(null)
+    setGarageFailed(false)
+    setGarageOpen(true)
+  }
+
+  const handleSelectGarage = React.useCallback((nextIndex: number, explicitDir?: number) => {
+    const count = garageEntries?.length ?? 0
+    if (nextIndex === garageIndex || count < 2) {
+      setGarageIndex(nextIndex)
+      return
+    }
+    let dir = explicitDir ?? 0
+    if (dir === 0) {
+      const forward = (nextIndex - garageIndex + count) % count
+      const backward = (garageIndex - nextIndex + count) % count
+      dir = forward <= backward ? 1 : -1
+    }
+    setGarageIndex(nextIndex)
+    setGarageSwitch(prev => ({ seq: prev.seq + 1, dir }))
+  }, [garageEntries?.length, garageIndex])
+
+  const handleCapturePhoto = React.useCallback(async () => {
+    const blob = await captureScreenshotRef.current?.()
+    if (!blob) return
+    setPhotoFlash(true)
+    setPhotoSaved(true)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `samify-${activeSkin.id}-${mood}.png`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }, [activeSkin.id, mood])
+
+  React.useEffect(() => {
+    if (!photoMode) return
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        exitPhotoMode()
+      } else if (event.key === 'p' || event.key === 'P') {
+        event.preventDefault()
+        void handleCapturePhoto()
+      }
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [photoMode, exitPhotoMode, handleCapturePhoto])
+
+  React.useEffect(() => {
+    if (!garageOpen || localGarage || garageFailed) return
+    const controller = new AbortController()
+    fetch('/api/export/history', { signal: controller.signal })
+      .then(async res => {
+        if (!res.ok) throw new Error()
+        const { entries } = await res.json() as { entries: GarageEntry[] }
+        if (!controller.signal.aborted) setGarageEntries(entries)
+      })
+      .catch(() => { if (!controller.signal.aborted) setGarageFailed(true) })
+    return () => controller.abort()
+  }, [garageOpen, localGarage, garageFailed])
+
+  const handleDownloadSkin = async (skin = activeSkin, setup = config, spendConfirmed = false) => {
+    if (!effectiveSession?.authenticated || downloadingSkin || (setup === config && driverNameError)) return
+    const standard = isStandardSkin(skin)
+    const hash = computeConfigHash(skin.id, setup)
+    const savedConfig = { ...setup, driverName: undefined }
+    let permitted = false
+    setDownloadError(null)
     setDownloadingSkin(true)
-    setDownloadStep(activeSkinIsStandard ? 'Preparing…' : 'Unlocking…')
+    setDownloadStep(standard ? 'Preparing…' : 'Unlocking…')
     try {
-      let unlockPermitted = false
-      try {
+      if (localGarage) {
+        if (!standard && !skin.isLocalPreview && !unlockedHashes.has(hash)) {
+          if (!isStaff && (!spendConfirmed || activeCredits <= 0)) throw new Error()
+          if (!isStaff) setDevCredits(c => Math.max(0, c - 1))
+          setLocalEntries(prev => [{ skinId: skin.id, config: savedConfig, createdAt: new Date().toISOString() }, ...prev])
+        }
+      } else {
         const res = await fetch('/api/export/unlock', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
           body: JSON.stringify({
-            skinId: activeSkin.id,
-            configHash,
-            config: { ...config, driverName: undefined },
+            skinId: skin.id,
+            configHash: hash,
+            config: savedConfig,
+            onlyIfUnlocked: !spendConfirmed,
           }),
         })
-        if (res.ok) {
-          unlockPermitted = true
-          const data = (await res.json()) as { credits?: number }
-          if (typeof data.credits === 'number') {
-            setDevCredits(data.credits)
-            setSession((prev) => (prev ? { ...prev, credits: data.credits } : prev))
-          }
-        } else if (showDevTools) {
-          unlockPermitted = true
-          if (!activeSkinIsStandard && !isStaff && !isConfigUnlocked) {
-            setDevCredits((c) => Math.max(0, c - 1))
-          }
+        const data = (await res.json()) as { ok?: boolean; credits?: number; error?: string }
+        if (!res.ok || !data.ok) {
+          setDownloadError({ hash, message: data.error ?? 'Could not verify access. Try again.' })
+          return
         }
-      } catch {
-        if (showDevTools) {
-          unlockPermitted = true
-          if (!activeSkinIsStandard && !isStaff && !isConfigUnlocked) {
-            setDevCredits((c) => Math.max(0, c - 1))
-          }
+        if (typeof data.credits === 'number') {
+          setDevCredits(data.credits)
+          setSession(prev => prev ? { ...prev, credits: data.credits } : prev)
         }
       }
 
-      if (!unlockPermitted) {
-        return
-      }
-
-      await exportTrackmaniaSkinZip(activeSkin, config, (step) => {
-        setDownloadStep(step)
-      })
-
-      if (!activeSkinIsStandard) {
-        setUnlockedHashes((prev) => {
-          const next = new Set(prev)
-          next.add(configHash)
-          return next
-        })
-      }
+      permitted = true
+      if (!standard) setUnlockedHashes(prev => new Set(prev).add(hash))
+      await exportTrackmaniaSkinZip(skin, setup, setDownloadStep)
+      setDownloadSuccess({ hash, skinName: skin.name })
     } catch (err) {
       console.error('Skin export failed:', err)
+      const message = !permitted
+        ? 'Could not confirm access. Check your connection and try again.'
+        : standard || isStaff
+          ? 'Skin export failed. Please try again.'
+          : 'Skin export failed. This setup is unlocked. Retrying is free.'
+      setDownloadError({ hash, message })
     } finally {
       setDownloadStep(null)
       setDownloadingSkin(false)
@@ -1452,16 +1682,26 @@ function App() {
       ) : (
         <>
           <StadiumViewport
-            skin={activeSkin}
-            config={config}
-            cameraPreset="hero"
+            skin={garageSkin ?? activeSkin}
+            config={garageSkin && garageEntry ? garageEntry.config : config}
+            studioFrame={studioFrame}
+            braking={braking}
+            driving={driving && !garageOpen && !showcase}
+            showcase={showcase}
+            photoMode={photoMode}
+            idleOrbit={idleOrbit && !garageOpen}
+            cameraPreset={!garageOpen ? cameraView : garageNeighbors?.length === 2 ? 'lineup' : garageNeighbors?.length ? 'pair' : 'garage'}
+            garageNeighbors={garageNeighbors}
+            onGarageSelect={handleSelectGarage}
+            garageSwitch={garageSwitch}
             mood={mood}
             qualityTier={qualityTier}
             mapMeta={mapMeta}
-            placingCar={placingCar}
+            placingCar={placingCar && !garageOpen && !photoMode}
             onPlaceCar={handlePlaceCar}
             resetCameraRef={resetCameraRef}
             captureCameraRef={captureCameraRef}
+            captureScreenshotRef={captureScreenshotRef}
             prefetchSkinRef={prefetchSkinRef}
             onAutoDowngradeQuality={handleAutoDowngradeQuality}
             downloadingSkin={downloadingSkin}
@@ -1469,10 +1709,21 @@ function App() {
             onSoftwareRendererDetected={handleSoftwareRendererDetected}
           />
 
-          {detectedQuality.isSoftwareRenderer && !hwAccelBannerDismissed && (
+          {photoFlash && <div className="photo-flash" aria-hidden="true" />}
+
+          {downloadSuccess && !showcase && !photoMode && (
+            <div role="status" aria-live="polite" className="ds-download-toast">
+              <Check size={15} className="ds-check-pop text-telemetry-emerald" />
+              <span>
+                <strong className="text-paddock-chalk">{downloadSuccess.skinName}</strong> exported (.zip)
+              </span>
+            </div>
+          )}
+
+          {!garageOpen && !showcase && !photoMode && initialSoftwareWebGl && !hwAccelBannerDismissed && (
             <div
               role="alert"
-              className="pointer-events-none fixed top-3 right-3 left-3 z-30 flex justify-center sm:left-84"
+              className="pointer-events-none fixed top-28 right-3 left-3 z-30 flex justify-center lg:top-20 lg:left-84"
             >
               <ChamferFrame
                 size="sm"
@@ -1500,10 +1751,124 @@ function App() {
             </div>
           )}
 
-          {/* Left Studio Drawer */}
-          <div className="fixed top-0 left-0 z-20">
-            {!panelOpen ? (
-              <ChamferFrame size="sm" tone="amber" dock="tl">
+          {garageOpen && (
+            <Garage
+              entries={garageEntries}
+              index={garageIndex}
+              name={garageSkin?.name}
+              local={localGarage}
+              failed={garageFailed}
+              progress={downloadStep}
+              downloaded={Boolean(garageHash && downloadSuccess?.hash === garageHash)}
+              error={downloadError?.hash === garageHash ? downloadError?.message : undefined}
+              onRetry={() => setGarageFailed(false)}
+              onBack={() => setGarageOpen(false)}
+              onSelect={handleSelectGarage}
+              onEdit={() => {
+                if (!garageSkin || !garageEntry || !garageHash) return
+                selectSkin(garageSkin.id)
+                setConfig(garageEntry.config)
+                setUnlockedHashes(prev => new Set(prev).add(garageHash))
+                setGarageOpen(false)
+              }}
+              onDownload={() => {
+                if (garageSkin && garageEntry) void handleDownloadSkin(garageSkin, garageEntry.config)
+              }}
+            >
+              <SegmentedControl options={MOOD_OPTIONS} value={mood} onChange={setMood} ariaLabel="Lighting mood" tone="utility" />
+            </Garage>
+          )}
+
+          {showcase && (
+            <button type="button" className="stop-showcase ds-control" onClick={stopShowcase} aria-label="Stop showcase">
+              <Square size={13} fill="currentColor" /> Stop
+            </button>
+          )}
+
+          {photoMode && !garageOpen && !showcase && (
+            <div className="photo-hud studio-strip" role="toolbar" aria-label="Photo mode controls">
+              <button
+                type="button"
+                className="ds-icon-button"
+                aria-label="Camera views"
+                title="Camera views"
+                popoverTarget="photo-camera-views"
+                onClick={e => {
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  const menu = photoViewsRef.current
+                  if (!menu) return
+                  menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 266))}px`
+                  menu.style.bottom = `${window.innerHeight - rect.top + 12}px`
+                }}
+              >
+                <Camera size={17} />
+              </button>
+              <div ref={photoViewsRef} id="photo-camera-views" popover="auto" className="studio-popover">
+                <div className="grid grid-cols-2 gap-xs">
+                  {CAMERA_VIEW_OPTIONS.map(([key, label]) => (
+                    <button
+                      type="button"
+                      className="ds-control rounded-sm bg-carbon-elevated py-2 hover:text-shiba-gold"
+                      key={key}
+                      onClick={() => { photoViewsRef.current?.hidePopover(); selectCamera(key) }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <ShutterButton size="sm" onClick={() => void handleCapturePhoto()}>
+                {photoSaved ? <Check size={15} className="ds-check-pop" /> : <Aperture size={15} />}
+                <span>{photoSaved ? 'Saved!' : 'Screenshot'}</span>
+              </ShutterButton>
+              <button
+                type="button"
+                className="ds-icon-button"
+                aria-label="Exit photo mode"
+                title="Exit photo mode (Esc)"
+                onClick={exitPhotoMode}
+              >
+                <X size={16} />
+              </button>
+            </div>
+          )}
+
+          <div hidden={garageOpen || showcase || photoMode} className="studio-layout">
+            <div className="studio-profile studio-strip">
+              {effectiveSession?.authenticated && (
+                <button className="ds-control inline-flex items-center gap-xs px-sm" disabled={downloadingSkin} onClick={openGarage}>
+                  <Warehouse size={16} /> My Garage
+                </button>
+              )}
+              <AccountPill session={effectiveSession} onLogout={handleLogout} returnTo={returnToPath} className="studio-account" />
+              <button type="button" className="ds-icon-button" popoverTarget="studio-settings" aria-label="Settings" title="Settings">
+                <SlidersHorizontal size={17} />
+              </button>
+            </div>
+            <SegmentedControl options={MOOD_OPTIONS} value={mood} onChange={setMood} ariaLabel="Lighting mood" tone="utility" className="studio-mood" />
+            <div ref={studioFrame} className="studio-frame" />
+            <PreviewControls
+              onView={selectCamera}
+              onShowcase={() => {
+                setBraking(false)
+                setDriving(false)
+                setPhotoMode(false)
+                setShowcase(true)
+              }}
+              driving={driving}
+              onToggleDriving={() => setDriving(v => !v)}
+              braking={braking}
+              onBrake={setBraking}
+              onPhotoMode={() => {
+                setShowcase(false)
+                setPhotoMode(true)
+              }}
+              disabled={downloadingSkin || placingCar}
+            />
+
+          <div className="studio-editor" data-open={panelOpen}>
+            <div className="studio-editor-reopen" aria-hidden={panelOpen} inert={panelOpen}>
+              <ChamferFrame size="sm" tone="amber">
                 <button
                   type="button"
                   onClick={() => setPanelOpen(true)}
@@ -1515,15 +1880,15 @@ function App() {
                   <span>Controls</span>
                 </button>
               </ChamferFrame>
-            ) : (
+            </div>
+            <div className="studio-editor-drawer" aria-hidden={!panelOpen} inert={!panelOpen}>
               <ChamferFrame
                 as="aside"
                 size="md"
                 tone="hud"
-                dock="tl"
                 aria-label="Studio controls"
                 className="ds-drawer"
-                bodyClassName="ds-drawer-body flex max-h-dvh flex-col gap-md overflow-y-auto p-md"
+                bodyClassName="ds-drawer-body flex flex-col gap-md overflow-y-auto p-md"
               >
                 {/* 0. Top-Left Collapse Button & Catalog Tier Switcher (Premium Custom vs Standard) */}
                 <div className="flex items-center gap-xs">
@@ -1552,7 +1917,7 @@ function App() {
 
                 {studioTier === 'custom' || !activeStandardFamily ? (
                   <>
-                    {/* 1. Custom Skin Identity & Quick Viewport Actions (Camera Reset, Paint Reset) */}
+                    {/* 1. Custom skin and paint reset */}
                     <div className="flex items-center gap-xs">
                       {customCatalog.length > 1 ? (
                         <label className="ds-input-well relative min-w-0 flex-1 cursor-pointer justify-between gap-xs">
@@ -1594,22 +1959,12 @@ function App() {
 
                       <button
                         type="button"
-                        onClick={handleResetCamera}
-                        aria-label="Reset camera to default view"
-                        title="Reset camera view"
-                        className="ds-icon-button"
-                      >
-                        <Camera size={15} />
-                      </button>
-
-                      <button
-                        type="button"
                         onClick={resetAll}
                         aria-label="Reset skin settings"
                         title="Reset paint"
                         className="ds-icon-button"
                       >
-                        <RotateCcw size={15} />
+                        <RotateCcw key={resetTick} size={15} className={resetTick > 0 ? 'ds-reset-spin' : undefined} />
                       </button>
                     </div>
 
@@ -1670,7 +2025,7 @@ function App() {
                               title="Swap colors"
                               className="ds-icon-button"
                             >
-                              <ArrowLeftRight size={14} />
+                              <ArrowLeftRight key={swapTick} size={14} className={swapTick > 0 ? 'ds-swap-flip' : undefined} />
                             </button>
                             <ColorWell
                               value={config.colors[1]}
@@ -1686,7 +2041,7 @@ function App() {
                           title="Randomize colors"
                           className="ds-icon-button"
                         >
-                          <Dices size={15} />
+                          <Dices key={diceTick} size={15} className={diceTick > 0 ? 'ds-dice-spin' : undefined} />
                         </button>
                       </div>
 
@@ -1701,11 +2056,22 @@ function App() {
                           onChange={handleAngleChange}
                         />
                       )}
+                      {config.mode === 'gradient' && (
+                        <TelemetrySlider
+                          id="studio-position"
+                          label="Position"
+                          valueDisplay={`${(config.gradientOffset ?? 0) > 0 ? '+' : ''}${config.gradientOffset ?? 0}%`}
+                          min={-50}
+                          max={50}
+                          value={config.gradientOffset ?? 0}
+                          onChange={gradientOffset => setConfig(prev => ({ ...prev, gradientOffset }))}
+                        />
+                      )}
                     </div>
                   </>
                 ) : (
                   <>
-                    {/* 1. Standard Skin Identity & Quick Viewport Actions (Camera Reset) */}
+                    {/* 1. Standard skin */}
                     <div className="flex items-center gap-xs">
                       <div className="ds-input-well min-w-0 flex-1 justify-between gap-xs">
                         <AutoFitSkinTitle
@@ -1714,15 +2080,6 @@ function App() {
                         />
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={handleResetCamera}
-                        aria-label="Reset camera to default view"
-                        title="Reset camera view"
-                        className="ds-icon-button"
-                      >
-                        <Camera size={15} />
-                      </button>
                     </div>
 
                     {/* 2. Standard Chassis Toggle & Visual Showcase Grid */}
@@ -1762,13 +2119,16 @@ function App() {
                                 )
                                 const targetManifest = catalog.find((s) => s.id === targetSkinId)
                                 if (targetManifest) {
-                                  prefetchSkinRef.current?.(targetManifest)
+                                  if (targetManifest.hasLowResTextures) {
+                                    prefetchSkinRef.current?.(targetManifest, 'lite')
+                                  }
+                                  prefetchSkinRef.current?.(targetManifest, qualityTier)
                                 }
                               }}
                               onClick={() => handleSelectStandardFamily(fam.id)}
-                              className={`group relative flex flex-col overflow-hidden rounded-sm border text-left transition-all ${
+                              className={`ds-std-card group relative flex flex-col overflow-hidden rounded-sm border text-left transition-all ${
                                 isSelected
-                                  ? 'border-shiba-amber bg-carbon-elevated shadow-[inset_0_0_18px_rgba(245,158,11,0.14)]'
+                                  ? 'ds-std-card-active border-shiba-amber bg-carbon-elevated shadow-[inset_0_0_18px_rgba(245,158,11,0.14)]'
                                   : 'border-white/10 bg-carbon-well hover:border-white/25 hover:bg-carbon-chamber'
                               }`}
                             >
@@ -1828,28 +2188,7 @@ function App() {
                   </label>
                 )}
 
-                {/* 3. Viewport Lighting & Quality Settings */}
-                <div className="flex flex-col gap-sm border-t border-white/10 pt-sm">
-                  <SegmentedControl
-                    options={MOOD_OPTIONS}
-                    value={mood}
-                    onChange={setMood}
-                    ariaLabel="Lighting mood"
-                    tone="utility"
-                  />
 
-                  <div className="flex items-center justify-between gap-md">
-                    <span className="ds-label text-paddock-sand">Quality</span>
-                    <SegmentedControl
-                      options={QUALITY_OPTIONS}
-                      value={qualityTier}
-                      onChange={setQualityTier}
-                      ariaLabel="Graphics quality"
-                      tone="utility"
-                      className="w-36"
-                    />
-                  </div>
-                </div>
 
                 {/* 4a. Artist Tools: Preview Custom Skin .ZIP */}
                 {isArtist && !isAdmin && (
@@ -1871,8 +2210,9 @@ function App() {
 
                 {/* 4b. Admin-Only Tools (Samifying & Bompi): Skins, Scene, Credits & Access */}
                 {isAdmin && (
-                  <div className="flex flex-col gap-sm border-t border-white/10 pt-sm">
-                    <div className="grid grid-cols-2 gap-xs">
+                  <details open={sceneAdminOpen || creditsAdminOpen || accessAdminOpen} className="studio-admin">
+                    <summary className="ds-label cursor-pointer text-paddock-sand">Admin tools</summary>
+                    <div className="mt-sm grid grid-cols-2 gap-xs">
                       <ShutterButton
                         variant="secondary"
                         size="sm"
@@ -2262,16 +2602,15 @@ function App() {
                         )}
                       </div>
                     )}
-                  </div>
+                  </details>
                 )}
 
-                {/* 5. Twitch Account & Credit-Gated Skin Download */}
+                {/* Credit-gated download */}
                 <div className="flex flex-col gap-sm border-t border-white/10 pt-sm">
-                  <AccountPill
-                    session={effectiveSession}
-                    onLogout={handleLogout}
-                    returnTo={returnToPath}
-                  />
+
+                  {downloadError?.hash === configHash && (
+                    <p role="alert" className="ds-control m-0 text-red-300">{downloadError.message}</p>
+                  )}
 
                   {isSubRequiredForStandard ? (
                     <ShutterButton
@@ -2313,6 +2652,7 @@ function App() {
                       variant="primary"
                       size="lg"
                       fullWidth
+                      className={downloadSuccess?.hash === configHash ? 'ds-download-success' : undefined}
                       disabled={!canDownloadNow || downloadingSkin || !!driverNameError}
                       onClick={() => {
                         if (requiresCreditSpend) {
@@ -2323,7 +2663,9 @@ function App() {
                       }}
                       title={exportStatus?.reason}
                     >
-                      {canDownloadNow ? (
+                      {downloadSuccess?.hash === configHash ? (
+                        <Check size={16} className="ds-check-pop" />
+                      ) : canDownloadNow ? (
                         !activeSkinIsStandard && isConfigUnlocked && !isStaff ? (
                           <Check size={16} />
                         ) : (
@@ -2335,22 +2677,44 @@ function App() {
                       <span>
                         {downloadingSkin
                           ? (downloadStep ?? 'Building Skin…')
-                          : !activeSkinIsStandard && isConfigUnlocked && !isStaff
-                            ? 'Download Again'
-                            : 'Download Skin'}
+                          : downloadSuccess?.hash === configHash
+                            ? 'Skin Saved!'
+                            : downloadError?.hash === configHash
+                              ? 'Try Again'
+                              : !activeSkinIsStandard && isConfigUnlocked && !isStaff
+                                ? 'Download Again'
+                                : 'Download Skin'}
                       </span>
                     </ShutterButton>
                   )}
                 </div>
               </ChamferFrame>
-            )}
+            </div>
+          </div>
           </div>
         </>
       )}
 
-      {/* Dev View & Twitch Credit Mock Switcher */}
-      {showDevTools && (
-        <div className="fixed top-0 right-0 z-30">
+      {!isSiteUnlocked && showDevTools && (
+        <button className="ds-icon-button fixed right-3 top-3 z-30" popoverTarget="studio-settings" aria-label="Settings">
+          <SlidersHorizontal size={17} />
+        </button>
+      )}
+      <div id="studio-settings" className="studio-popover" popover="auto" ref={settings}>
+        <div className="flex flex-col gap-sm">
+          <div className="flex items-center justify-between gap-md">
+            <span className="ds-label text-paddock-sand">Quality</span>
+            <SegmentedControl options={QUALITY_OPTIONS} value={qualityTier} onChange={setQualityTier}
+              ariaLabel="Graphics quality" tone="utility" className="w-36" />
+          </div>
+          <div className="flex items-center justify-between gap-md">
+            <span className="ds-label text-paddock-sand">Idle Orbit</span>
+            <SegmentedControl options={IDLE_ORBIT_OPTIONS} value={idleOrbit ? 'on' : 'off'} onChange={handleSetIdleOrbit}
+              ariaLabel="Slow camera rotation when idle" tone="utility" className="w-36" />
+          </div>
+        </div>
+        {showDevTools && (
+          <div className="my-sm">
           <ChamferFrame
             size="sm"
             tone="hud"
@@ -2452,7 +2816,7 @@ function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setUnlockedHashes(new Set())}
+                      onClick={() => { setUnlockedHashes(new Set()); setLocalEntries([]) }}
                       title="Reset unlocked skins in this session"
                       className="ds-chip-capability ds-telemetry"
                     >
@@ -2460,7 +2824,7 @@ function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setWelcomeOpen(true)}
+                      onClick={() => { settings.current?.hidePopover(); setWelcomeOpen(true) }}
                       title="Open welcome info popup"
                       className="ds-chip-capability ds-telemetry"
                     >
@@ -2471,20 +2835,16 @@ function App() {
               </div>
             )}
           </ChamferFrame>
-        </div>
-      )}
-
-      <div className="fixed right-0 bottom-0 z-30">
-        <ChamferFrame size="sm" tone="hud" dock="br">
-          <button
-            type="button"
-            onClick={() => setLegalOpen(true)}
-            className="ds-micro inline-flex h-7 items-center px-2.5 text-paddock-sand hover:text-paddock-chalk transition-colors"
-          >
-            Legal &amp; Privacy
-          </button>
-        </ChamferFrame>
+          </div>
+        )}
+        <button type="button" className="ds-control mt-sm text-paddock-sand hover:text-white"
+          onClick={() => { settings.current?.hidePopover(); setLegalOpen(true) }}>
+          Legal &amp; Privacy
+        </button>
       </div>
+      {!isSiteUnlocked && (
+        <button className="ds-micro fixed bottom-2 right-3 z-30" onClick={() => setLegalOpen(true)}>Legal &amp; Privacy</button>
+      )}
 
       {isSiteUnlocked && <WelcomeModal open={welcomeOpen} onClose={handleCloseWelcome} />}
       {isSiteUnlocked && confirmDownloadOpen && (
@@ -2493,7 +2853,7 @@ function App() {
           config={config}
           activeCredits={activeCredits}
           onClose={() => setConfirmDownloadOpen(false)}
-          onConfirm={handleDownloadSkin}
+          onConfirm={() => void handleDownloadSkin(activeSkin, config, true)}
         />
       )}
       <LegalModal open={legalOpen} onClose={() => setLegalOpen(false)} />

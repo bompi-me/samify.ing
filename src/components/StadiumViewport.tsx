@@ -1,6 +1,7 @@
 import React from 'react'
 import { MOOD_PRESETS, type MoodPresetConfig } from '../utils/stadiumMoods'
 import { buildBatchedMapFromGltf, buildBatchedStadiumFromGltf, type SearchlightBeamNode } from '../utils/stadiumGeometry'
+import { createCarEffectsController } from '../utils/carEffects'
 import { nameMask, plate, supportsDriverName } from '../utils/driverName'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
@@ -10,7 +11,9 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import {
   BRAKE_CONTOUR_GAIN,
+  BRAKE_TRIGGER_ALPHA,
   TOPO_CONTOUR_WHITE,
+  TOPO_GLOW_SOFTENING,
   resolvePartEmissiveTrigger,
   resolveSkinTextureUrl,
 } from '../../shared/skins'
@@ -35,7 +38,16 @@ import type {
 interface StadiumViewportProps {
   skin: SkinManifest
   config: SkinStudioConfig
+  garageNeighbors?: readonly { skin: SkinManifest; config: SkinStudioConfig; index: number }[]
+  onGarageSelect?: (index: number) => void
+  garageSwitch?: { seq: number; dir: number }
   cameraPreset: CameraPreset
+  studioFrame: React.RefObject<HTMLDivElement | null>
+  braking: boolean
+  driving?: boolean
+  showcase: boolean
+  photoMode?: boolean
+  idleOrbit?: boolean
   mood: StadiumMood
   qualityTier?: QualityTier
   mapMeta?: MapMetaConfig | null
@@ -43,7 +55,8 @@ interface StadiumViewportProps {
   onPlaceCar?: (spawn: [number, number, number]) => void
   resetCameraRef?: React.MutableRefObject<(() => void) | null>
   captureCameraRef?: React.MutableRefObject<(() => MapCameraPresetOverride | null) | null>
-  prefetchSkinRef?: React.MutableRefObject<((skin: SkinManifest) => void) | null>
+  captureScreenshotRef?: React.MutableRefObject<(() => Promise<Blob | null>) | null>
+  prefetchSkinRef?: React.MutableRefObject<((skin: SkinManifest, preferredTier?: QualityTier) => void) | null>
   onAutoDowngradeQuality?: () => void
   softwareRenderer?: boolean
   downloadingSkin: boolean
@@ -59,12 +72,14 @@ interface SharedCarUniforms {
   uValueRamp: { value: THREE.Vector2 }
   uIsSolid: { value: number }
   uAngleRad: { value: number }
+  uGradientOffset: { value: number }
   uProjection: { value: number }
   uSecondaryMode: { value: number }
   uFinishMode: { value: number }
   uGlowIntensity: { value: number }
   uMoodEmissiveBoost: { value: number }
   uVehicleLightsOn: { value: number }
+  uBrake: { value: number }
   uTime: { value: number }
 }
 
@@ -82,8 +97,14 @@ interface SkinGpuResources {
 
 const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
   hero: { pos: [-3.85, 1.48, 4.25], target: [0, 0.46, 0.08] },
+  front: { pos: [0, 1.25, 5.85], target: [0, 0.5, 0] },
+  side: { pos: [-6.4, 1.1, 0], target: [0, 0.5, 0] },
+  cockpit: { pos: [-1.6, 2.26, 0.9], target: [0, 0.82, -0.15] },
+  garage: { pos: [-4.65, 1.95, 5.2], target: [0, 0.23, 0.12] },
+  pair: { pos: [1.65, 3.6, 8.6], target: [1.65, 0.12, -0.3] },
+  lineup: { pos: [0, 4.8, 11.6], target: [0, 0.08, -0.55] },
   top: { pos: [-0.65, 5.35, 1.65], target: [0, 0.35, 0] },
-  rear: { pos: [0.85, 1.62, -2.95], target: [0, 0.78, -0.18] },
+  rear: { pos: [0.65, 1.62, -5.2], target: [0, 0.62, -0.18] },
   underbody: { pos: [-2.65, 0.48, 0.42], target: [0.08, 1.18, -0.05] },
   wide: { pos: [-72.0, 32.0, 76.0], target: [0, 5.5, 0] },
   stadium: { pos: [-540.0, 178.0, 430.0], target: [290.0, 105.0, 115.0] },
@@ -166,7 +187,7 @@ function getEffectiveCameraPreset(
   if (override) return override
   const base = CAMERA_PRESETS[preset]
   const yawDeg = meta?.carYaw ?? 0
-  if (yawDeg !== 0 && (preset === 'hero' || preset === 'top' || preset === 'rear' || preset === 'underbody')) {
+  if (yawDeg !== 0 && preset !== 'wide' && preset !== 'stadium') {
     const rad = (yawDeg * Math.PI) / 180
     const cos = Math.cos(rad)
     const sin = Math.sin(rad)
@@ -178,6 +199,65 @@ function getEffectiveCameraPreset(
     }
   }
   return base
+}
+
+function createShowcase(camera: THREE.PerspectiveCamera, controls: OrbitControls, yaw: number) {
+  const start = camera.position.clone()
+  const target = controls.target.clone()
+  const offset = new THREE.Spherical().setFromVector3(start.clone().sub(target))
+  const wrap = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle))
+  const startAngle = wrap(offset.theta - yaw)
+  // Keep the lens on an orbit while independently tracking details on the car.
+  const axis = new THREE.Vector3(0, 1, 0)
+  const shot = (angle: number, polar: number, radius: number, x: number, y: number, z: number) => ({
+    orbit: new THREE.Vector3(angle, polar, radius),
+    aim: new THREE.Vector3(x, y, z).applyAxisAngle(axis, yaw),
+  })
+  const shots = [
+    { orbit: new THREE.Vector3(startAngle, offset.phi, offset.radius), aim: target },
+    shot(0.06, 1.48, 5.45, 0, 0.48, 0.4),
+    shot(-0.64, 1.14, 2.55, -0.26, 0.53, 1.12),
+    shot(-1.28, 1.4, 5.6, 0, 0.54, 0),
+    shot(-1.46, 1.88, 3.6, 0, 1.43, 0.28),
+    shot(-1.72, 1.94, 3.05, 0, 1.43, -0.36),
+    shot(-1.94, 1.39, 5.6, 0, 0.54, 0),
+    shot(-2.36, 0.59, 2.05, 0, 0.84, -0.16),
+    shot(-3.04, 1.35, 5.25, 0, 0.6, -0.42),
+    shot(-3.37, 1.52, 2.35, 0, 0.68, -1.62),
+    shot(-4.5, 1.22, 6.2, 0, 0.55, 0),
+    { orbit: new THREE.Vector3(-4.5 + wrap(startAngle + 4.5), offset.phi, offset.radius), aim: target },
+  ]
+  // Match tangents across the loop without interpolating a full turn at the seam.
+  const segments = shots.length - 1
+  const turn = shots[segments].orbit.x - startAngle
+  const points = [shots[segments - 1], ...shots, shots[1]]
+  const angles = points.map(s => s.orbit.clone())
+  angles[0].x -= turn
+  angles[angles.length - 1].x += turn
+  const orbit = new THREE.CatmullRomCurve3(angles, false, 'catmullrom', 0.35)
+  const aim = new THREE.CatmullRomCurve3(points.map(s => s.aim), false, 'catmullrom', 0.35)
+  const point = new THREE.Vector3()
+  const secondsPerShot = 4
+  const { smoothstep } = THREE.MathUtils
+  return {
+    start,
+    target,
+    phase: 0,
+    get lift() {
+      return smoothstep(this.phase, 3, 4) * (1 - smoothstep(this.phase, 5, 6))
+    },
+    get brake() {
+      return smoothstep(this.phase, 8, 8.1) * (1 - smoothstep(this.phase, 9.2, 9.4))
+    },
+    update(dt: number) {
+      this.phase = (this.phase + dt / secondsPerShot) % segments
+      const t = (1 + this.phase) / (points.length - 1)
+      orbit.getPoint(t, point)
+      aim.getPoint(t, controls.target)
+      camera.position.setFromSphericalCoords(Math.max(controls.minDistance, point.z), point.y, yaw + point.x)
+        .add(controls.target)
+    },
+  }
 }
 
 function createCustomChasmSkyTexture(
@@ -661,7 +741,7 @@ function buildTrackmaniaPbrMaterial(
   const emissiveTriggerBrake =
     resolvePartEmissiveTrigger(skinId, partPrefix, spec) === 'brake'
 
-  mat.customProgramCacheKey = () => 'tm-pbr-manifest-v14'
+  mat.customProgramCacheKey = () => 'tm-pbr-manifest-v20'
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPbrTex = { value: textures.pbr }
@@ -691,12 +771,14 @@ function buildTrackmaniaPbrMaterial(
     shader.uniforms.uValueRamp = shared.uValueRamp
     shader.uniforms.uIsSolid = shared.uIsSolid
     shader.uniforms.uAngleRad = shared.uAngleRad
+    shader.uniforms.uGradientOffset = shared.uGradientOffset
     shader.uniforms.uProjection = shared.uProjection
     shader.uniforms.uSecondaryMode = shared.uSecondaryMode
     shader.uniforms.uFinishMode = shared.uFinishMode
     shader.uniforms.uGlowIntensity = shared.uGlowIntensity
     shader.uniforms.uMoodEmissiveBoost = shared.uMoodEmissiveBoost
     shader.uniforms.uVehicleLightsOn = shared.uVehicleLightsOn
+    shader.uniforms.uBrake = shared.uBrake
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -727,12 +809,14 @@ function buildTrackmaniaPbrMaterial(
         uniform vec2 uValueRamp;
         uniform float uIsSolid;
         uniform float uAngleRad;
+        uniform float uGradientOffset;
         uniform float uProjection;
         uniform float uSecondaryMode;
         uniform float uFinishMode;
         uniform float uGlowIntensity;
         uniform float uMoodEmissiveBoost;
         uniform float uVehicleLightsOn;
+        uniform float uBrake;
         uniform float uUsePbrTex;
         uniform float uUseColorMask;
         uniform float uColorMaskHasSecondary;
@@ -797,7 +881,7 @@ function buildTrackmaniaPbrMaterial(
           vCarPos.z / 2.15,
           (vCarPos.x / 1.25) * 0.78 + ((vCarPos.y - 0.52) / 0.52) * 0.32
         );
-        float tmSpatialT = clamp(dot(tmSpatial, tmDir) * 0.5 + 0.5, 0.0, 1.0);
+        float tmSpatialT = clamp(dot(tmSpatial, tmDir) * 0.5 + 0.5 - uGradientOffset, 0.0, 1.0);
 
         float tmT = clamp(tmSpatialT + (tmArtistT - 0.5) * 0.22, 0.0, 1.0);
         if (uProjection >= 1.5) {
@@ -855,7 +939,7 @@ function buildTrackmaniaPbrMaterial(
         tmFinalAlbedo = mix(tmFinalAlbedo, tmPaintLin, tmEffGradMask);
         vec4 tmEm = texture2D(uEmissiveTex, vTmUv);
         if (topoName) {
-          tmEm = vec4(vec3(coverage), 3.0 / 255.0);
+          tmEm = vec4(vec3(coverage), ${BRAKE_TRIGGER_ALPHA}.0 / 255.0);
         } else if (onPlate) {
           tmEm = texelFetch(uEmissiveTex, ivec2(inkUv * vec2(textureSize(uEmissiveTex, 0))), 0);
           tmEm.rgb *= coverage;
@@ -918,7 +1002,7 @@ function buildTrackmaniaPbrMaterial(
             && vTmUv.y >= 0.87 && vTmUv.y < 0.9 && trigA >= 149.5 / 255.0 && trigA <= 160.5 / 255.0;
           bool brakeContour = topoName || (uEmissiveTriggerBrake > 0.5 && trigA > 0.002 && (trigA <= 110.5 / 255.0 || topoWing));
           if (brakeContour) {
-            trigA = 3.0 / 255.0;
+            trigA = ${BRAKE_TRIGGER_ALPHA}.0 / 255.0;
           }
 
           float tmTriggerGate = 0.0;
@@ -926,7 +1010,7 @@ function buildTrackmaniaPbrMaterial(
             tmTriggerGate = 0.0;
           } else if (trigA < 0.08) {
             // Brake lights (code 3): off in Day, dim running tail in Sunset/Night.
-            tmTriggerGate = 0.38 * 0.35 * uVehicleLightsOn;
+            tmTriggerGate = mix(0.38 * 0.35 * uVehicleLightsOn, 1.0, uBrake);
           } else if (trigA < 0.20) {
             tmTriggerGate = 0.38;
           } else if (trigA < 0.31) {
@@ -951,13 +1035,17 @@ function buildTrackmaniaPbrMaterial(
 
           float tmEmLuma = dot(tmEm.rgb, vec3(0.2126, 0.7152, 0.0722));
           float tmEmStrength = tmEmLuma * tmTriggerGate;
-          vec3 tmTintCol = uIsSolid > 0.5
-            ? tmSrgbToLinear(uColor1Srgb)
-            : tmSrgbToLinear(mix(uColor1Srgb, uColor2Srgb, clamp(tmT * 0.85 + 0.15, 0.0, 1.0)));
+          vec3 tmTintSrgb = uIsSolid > 0.5
+            ? uColor1Srgb
+            : mix(uColor1Srgb, uColor2Srgb, clamp(tmT * 0.85 + 0.15, 0.0, 1.0));
           bool topoContour = topoName || (uTopoBody > 0.5 && brakeContour);
-          // Show the contour's running light in dusk/night previews, separately from brake gain.
-          if (topoContour) tmEmStrength = tmEmLuma * 0.38 * uVehicleLightsOn;
-          tmTintCol = mix(tmTintCol, vec3(1.0), brakeContour && !topoContour ? 0.0 : 0.16) * tmEmStrength;
+          if (topoContour) {
+            float peak = max(max(tmTintSrgb.r, tmTintSrgb.g), tmTintSrgb.b);
+            float chroma = peak - min(min(tmTintSrgb.r, tmTintSrgb.g), tmTintSrgb.b);
+            tmTintSrgb = mix(tmTintSrgb, vec3(peak), ${TOPO_GLOW_SOFTENING} * smoothstep(0.1, 0.75, chroma));
+            tmEmStrength = tmEmLuma * mix(0.38 * uVehicleLightsOn, 1.0, uBrake);
+          }
+          vec3 tmTintCol = mix(tmSrgbToLinear(tmTintSrgb), vec3(1.0), brakeContour ? 0.0 : 0.16) * tmEmStrength;
           vec3 tmAuthoredCol = tmSrgbToLinear(tmEm.rgb) * tmTriggerGate;
           float tmEmPaintWeight = uUseColorMask > 0.5
             ? smoothstep(0.01, 0.08, tmGradMask)
@@ -1011,7 +1099,7 @@ function buildGlassMaterial(
     depthWrite: false,
   })
   mat.defines = { USE_UV: '' }
-  mat.customProgramCacheKey = () => 'tm-glass-manifest-v2'
+  mat.customProgramCacheKey = () => 'tm-glass-manifest-v4'
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uGlassEmissive = { value: textures.emissive }
@@ -1068,7 +1156,6 @@ function buildGlassMaterial(
               if (segIdx > 5.5) {
                 hudCol = mix(hudCol, vec3(1.0, 0.14, 0.08), 0.72);
               }
-
               totalEmissiveRadiance = hudCol * gMask * max(uGlowIntensity, 0.25) * uMoodEmissiveBoost * 3.1;
               diffuseColor.a = max(diffuseColor.a, clamp(gMask * 0.95, 0.0, 1.0));
             } else {
@@ -1086,10 +1173,69 @@ function buildGlassMaterial(
   return mat
 }
 
+function createCarUniforms(skin: SkinManifest, config: SkinStudioConfig, mood: StadiumMood): SharedCarUniforms {
+  return {
+    uNameMask: { value: null },
+    uNameEnabled: { value: 0 },
+    uColor1Srgb: { value: hexToSrgbVec3(config.colors[0]) },
+    uColor2Srgb: { value: hexToSrgbVec3(config.colors[1]) },
+    uSecondaryColorLin: { value: new THREE.Color(config.secondaryColor) },
+    uValueRamp: { value: new THREE.Vector2(skin.studio.valueRamp[0], skin.studio.valueRamp[1]) },
+    uIsSolid: { value: config.mode === 'solid' ? 1 : 0 },
+    uAngleRad: { value: (config.angle * Math.PI) / 180 },
+    uGradientOffset: { value: (config.gradientOffset ?? 0) / 100 },
+    uProjection: { value: projectionToInt(config.projection, skin.studio.supportsArtistProjection) },
+    uSecondaryMode: { value: secondaryModeToInt(config.secondaryMode, Boolean(skin.studio.secondaryZone)) },
+    uFinishMode: { value: finishToInt(config.finish) },
+    uGlowIntensity: { value: skin.studio.supportsGlow ? config.glowIntensity : 1.0 },
+    uMoodEmissiveBoost: { value: MOOD_PRESETS[mood].emissiveBoost },
+    uVehicleLightsOn: { value: moodVehicleLightsOn(mood) },
+    uBrake: { value: 0 },
+    uTime: { value: 0 },
+  }
+}
+
+function updateCarPaint(
+  u: SharedCarUniforms,
+  skin: SkinManifest,
+  config: SkinStudioConfig,
+  finishMaterials: THREE.MeshPhysicalMaterial[]
+) {
+  u.uColor1Srgb.value.copy(hexToSrgbVec3(config.colors[0]))
+  u.uColor2Srgb.value.copy(hexToSrgbVec3(config.colors[1]))
+  u.uSecondaryColorLin.value.set(config.secondaryColor)
+  u.uValueRamp.value.set(skin.studio.valueRamp[0], skin.studio.valueRamp[1])
+  u.uIsSolid.value = config.mode === 'solid' ? 1 : 0
+  u.uAngleRad.value = (config.angle * Math.PI) / 180
+  u.uGradientOffset.value = (config.gradientOffset ?? 0) / 100
+  u.uProjection.value = projectionToInt(config.projection, skin.studio.supportsArtistProjection)
+  u.uSecondaryMode.value = secondaryModeToInt(config.secondaryMode, Boolean(skin.studio.secondaryZone))
+  u.uFinishMode.value = finishToInt(config.finish)
+  u.uGlowIntensity.value = skin.studio.supportsGlow ? config.glowIntensity : 1.0
+
+  const irid = config.finish === 'pearlescent' ? 0.85 : 0.0
+  for (const mat of finishMaterials) {
+    if (mat.iridescence !== irid) {
+      mat.iridescence = irid
+      mat.iridescenceIOR = 1.45
+      mat.needsUpdate = true
+    }
+  }
+}
+
 export const StadiumViewport: React.FC<StadiumViewportProps> = ({
   skin,
   config,
+  garageNeighbors,
+  onGarageSelect,
+  garageSwitch,
   cameraPreset,
+  studioFrame,
+  braking,
+  driving = false,
+  showcase,
+  photoMode = false,
+  idleOrbit = false,
   mood,
   qualityTier = 'high',
   mapMeta = null,
@@ -1097,6 +1243,7 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
   onPlaceCar,
   resetCameraRef,
   captureCameraRef,
+  captureScreenshotRef,
   prefetchSkinRef,
   onAutoDowngradeQuality,
   softwareRenderer = false,
@@ -1107,23 +1254,7 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
   const [loadingCar, setLoadingCar] = React.useState(true)
   const [loadError, setLoadError] = React.useState<string | null>(null)
 
-  const sharedUniformsRef = React.useRef<SharedCarUniforms>({
-    uNameMask: { value: null },
-    uNameEnabled: { value: 0 },
-    uColor1Srgb: { value: hexToSrgbVec3(config.colors[0]) },
-    uColor2Srgb: { value: hexToSrgbVec3(config.colors[1]) },
-    uSecondaryColorLin: { value: new THREE.Color(config.secondaryColor) },
-    uValueRamp: { value: new THREE.Vector2(skin.studio.valueRamp[0], skin.studio.valueRamp[1]) },
-    uIsSolid: { value: config.mode === 'solid' ? 1 : 0 },
-    uAngleRad: { value: (config.angle * Math.PI) / 180 },
-    uProjection: { value: projectionToInt(config.projection, skin.studio.supportsArtistProjection) },
-    uSecondaryMode: { value: secondaryModeToInt(config.secondaryMode, Boolean(skin.studio.secondaryZone)) },
-    uFinishMode: { value: finishToInt(config.finish) },
-    uGlowIntensity: { value: skin.studio.supportsGlow ? config.glowIntensity : 1.0 },
-    uMoodEmissiveBoost: { value: MOOD_PRESETS[mood].emissiveBoost },
-    uVehicleLightsOn: { value: moodVehicleLightsOn(mood) },
-    uTime: { value: 0 },
-  })
+  const sharedUniformsRef = React.useRef(createCarUniforms(skin, config, mood))
 
   const finishMaterialsRef = React.useRef<THREE.MeshPhysicalMaterial[]>([])
   const cameraGoalRef = React.useRef<{
@@ -1156,9 +1287,14 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
   }, [driverName])
 
   const skinRef = React.useRef<SkinManifest>(skin)
+  const neighborsRef = React.useRef(garageNeighbors)
+  const onGarageSelectRef = React.useRef(onGarageSelect)
   const configRef = React.useRef<SkinStudioConfig>(config)
   const presetRef = React.useRef<CameraPreset>(cameraPreset)
   const moodRef = React.useRef<StadiumMood>(mood)
+  const brakingRef = React.useRef<boolean>(braking)
+  const photoModeRef = React.useRef<boolean>(photoMode)
+  const idleOrbitRef = React.useRef<boolean>(idleOrbit)
   const qualityTierRef = React.useRef<QualityTier>(qualityTier)
   const mapMetaRef = React.useRef<MapMetaConfig | null>(mapMeta)
   const placingCarRef = React.useRef<boolean>(placingCar)
@@ -1167,13 +1303,18 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
   const softwareRendererRef = React.useRef<boolean>(softwareRenderer)
   const downloadingSkinRef = React.useRef(downloadingSkin)
   const onSoftwareDetectedRef = React.useRef<(() => void) | undefined>(onSoftwareRendererDetected)
+  const prevSkinIdRef = React.useRef<string>(skin.id)
 
   const runtimeHandlesRef = React.useRef<{
-    applyMood: (m: StadiumMood) => void
+    applyMood: (m: StadiumMood, instant?: boolean) => void
     applySkin: (nextSkin: SkinManifest, targetTier?: QualityTier) => Promise<void>
     applyQualityTier: (nextTier: QualityTier) => void
     applyMapMeta: (nextMeta: MapMetaConfig | null) => void
     applyCameraFov: () => void
+    setShowcase: (active: boolean) => void
+    setDriving: (active: boolean) => void
+    triggerTaillightFlash: () => void
+    triggerGarageSlide: (dir: number) => void
     ensureOuterArenaLoaded: () => void
     wakeRenderLoop: () => void
   } | null>(null)
@@ -1205,33 +1346,55 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
   React.useEffect(() => {
     skinRef.current = skin
     configRef.current = config
-    const u = sharedUniformsRef.current
-    u.uColor1Srgb.value.copy(hexToSrgbVec3(config.colors[0]))
-    u.uColor2Srgb.value.copy(hexToSrgbVec3(config.colors[1]))
-    u.uSecondaryColorLin.value.set(config.secondaryColor)
-    u.uValueRamp.value.set(skin.studio.valueRamp[0], skin.studio.valueRamp[1])
-    u.uIsSolid.value = config.mode === 'solid' ? 1 : 0
-    u.uAngleRad.value = (config.angle * Math.PI) / 180
-    u.uProjection.value = projectionToInt(config.projection, skin.studio.supportsArtistProjection)
-    u.uSecondaryMode.value = secondaryModeToInt(config.secondaryMode, Boolean(skin.studio.secondaryZone))
-    u.uFinishMode.value = finishToInt(config.finish)
-    u.uGlowIntensity.value = skin.studio.supportsGlow ? config.glowIntensity : 1.0
-
-    const irid = config.finish === 'pearlescent' ? 0.85 : 0.0
-    for (const mat of finishMaterialsRef.current) {
-      if (mat.iridescence !== irid) {
-        mat.iridescence = irid
-        mat.iridescenceIOR = 1.45
-        mat.needsUpdate = true
-      }
-    }
+    updateCarPaint(sharedUniformsRef.current, skin, config, finishMaterialsRef.current)
     runtimeHandlesRef.current?.wakeRenderLoop()
   }, [config, skin])
 
   React.useEffect(() => {
+    neighborsRef.current = garageNeighbors
+    onGarageSelectRef.current = onGarageSelect
     runtimeHandlesRef.current?.applySkin(skin, qualityTierRef.current)
+    if (prevSkinIdRef.current !== skin.id) {
+      prevSkinIdRef.current = skin.id
+      if (!garageNeighbors) {
+        runtimeHandlesRef.current?.triggerTaillightFlash()
+      }
+    }
     runtimeHandlesRef.current?.wakeRenderLoop()
-  }, [skin])
+  }, [skin, garageNeighbors, onGarageSelect])
+
+  React.useEffect(() => {
+    brakingRef.current = braking
+    runtimeHandlesRef.current?.wakeRenderLoop()
+  }, [braking])
+
+  React.useEffect(() => {
+    runtimeHandlesRef.current?.setDriving(driving)
+    runtimeHandlesRef.current?.wakeRenderLoop()
+  }, [driving])
+
+  React.useEffect(() => {
+    if (garageSwitch && garageSwitch.seq > 0) {
+      runtimeHandlesRef.current?.triggerGarageSlide(garageSwitch.dir)
+      runtimeHandlesRef.current?.triggerTaillightFlash()
+      runtimeHandlesRef.current?.wakeRenderLoop()
+    }
+  }, [garageSwitch])
+
+  React.useEffect(() => {
+    photoModeRef.current = photoMode
+    runtimeHandlesRef.current?.applyCameraFov()
+    runtimeHandlesRef.current?.wakeRenderLoop()
+  }, [photoMode])
+
+  React.useEffect(() => {
+    idleOrbitRef.current = idleOrbit
+    runtimeHandlesRef.current?.wakeRenderLoop()
+  }, [idleOrbit])
+
+  React.useEffect(() => {
+    runtimeHandlesRef.current?.setShowcase(showcase)
+  }, [showcase])
 
   React.useEffect(() => {
     presetRef.current = cameraPreset
@@ -1305,14 +1468,25 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
     }
 
     let lastInteractionMs = performance.now()
+    let lastUserOrbitMs = performance.now()
+    let idleOrbitSpeed = 0
     let lastLiteRenderMs = 0
     let isUserInteracting = false
     let softwareNeedsRender = true
+    const reducedMotionQuery =
+      typeof window !== 'undefined' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
+    const allowMotion = () => !reducedMotionQuery?.matches
 
     const wakeRenderLoop = () => {
       lastInteractionMs = performance.now()
       lastLiteRenderMs = 0
       softwareNeedsRender = true
+    }
+
+    const markUserOrbitActivity = () => {
+      lastUserOrbitMs = performance.now()
+      idleOrbitSpeed = 0
+      wakeRenderLoop()
     }
 
     const getTargetDpr = (tier: QualityTier) =>
@@ -1346,8 +1520,14 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
     const sceneFog = new THREE.FogExp2(MOOD_PRESETS[moodRef.current].fogColor, MOOD_PRESETS[moodRef.current].fogDensity)
     scene.fog = sceneFog
 
-    const computeResponsiveFov = (aspect: number) =>
-      aspect < 1 ? Math.min(64, 38 / Math.pow(Math.max(aspect, 0.35), 0.5)) : 38
+    const computeResponsiveFov = (aspect: number) => {
+      // Leave space for the garage arrows on narrow screens.
+      if (['garage', 'pair', 'lineup'].includes(presetRef.current)) {
+        const width = presetRef.current === 'lineup' ? 0.49 : 0.46
+        return Math.max(32, THREE.MathUtils.radToDeg(2 * Math.atan(width / aspect)))
+      }
+      return Math.max(38, THREE.MathUtils.radToDeg(2 * Math.atan(0.52 / aspect)))
+    }
 
     const initialAspect = viewportWidth / viewportHeight
     const camera = new THREE.PerspectiveCamera(
@@ -1368,14 +1548,30 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
     controls.maxPolarAngle = Math.PI
     controls.update()
 
+    let tour: ReturnType<typeof createShowcase> | null = null
+    const setShowcase = (active: boolean) => {
+      controls.enabled = !active
+      if (active) {
+        cameraGoalRef.current.active = false
+        tour = createShowcase(camera, controls, THREE.MathUtils.degToRad(mapMetaRef.current?.carYaw ?? 0))
+      } else if (tour) {
+        camera.position.copy(tour.start)
+        controls.target.copy(tour.target)
+        tour = null
+        sharedUniformsRef.current.uBrake.value = 0
+      }
+      applyCameraFov()
+      wakeRenderLoop()
+    }
+
     const handleControlStart = () => {
       cameraGoalRef.current.active = false
       isUserInteracting = true
-      wakeRenderLoop()
+      markUserOrbitActivity()
     }
     const handleControlEnd = () => {
       isUserInteracting = false
-      wakeRenderLoop()
+      markUserOrbitActivity()
     }
     controls.addEventListener('start', handleControlStart)
     controls.addEventListener('change', wakeRenderLoop)
@@ -1387,8 +1583,8 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
     let pointerDownXY: [number, number] | null = null
 
     const handleCanvasPointerDown = (e: PointerEvent) => {
-      wakeRenderLoop()
-      if (e.button === 0 && placingCarRef.current) {
+      markUserOrbitActivity()
+      if (e.button === 0 && (placingCarRef.current || garageSlots.length)) {
         pointerDownXY = [e.clientX, e.clientY]
       } else {
         pointerDownXY = null
@@ -1396,7 +1592,7 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
     }
 
     const handleCanvasPointerUp = (e: PointerEvent) => {
-      if (!placingCarRef.current || !pointerDownXY || !batchedMapGroup) return
+      if (!pointerDownXY) return
       const dx = e.clientX - pointerDownXY[0]
       const dy = e.clientY - pointerDownXY[1]
       pointerDownXY = null
@@ -1408,6 +1604,15 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
       pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
 
       raycaster.setFromCamera(pointerNdc, camera)
+      if (garageSlots.length && loadedCarScene && !downloadingSkinRef.current) {
+        const hit = raycaster.intersectObjects([loadedCarScene, ...garageSlots.map(slot => slot.group)], true)[0]
+        let obj: THREE.Object3D | null = hit?.object
+        while (obj && obj.parent !== carRig) obj = obj.parent
+        const slot = garageSlots.find(slot => slot.group === obj)
+        if (slot) onGarageSelectRef.current?.(slot.index)
+        return
+      }
+      if (!placingCarRef.current || !batchedMapGroup) return
       const hits = raycaster.intersectObjects(batchedMapGroup.children, true)
       if (hits.length === 0) return
 
@@ -1455,10 +1660,18 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
       })
     }
 
+    if (captureScreenshotRef) {
+      captureScreenshotRef.current = () =>
+        new Promise<Blob | null>((resolve) => {
+          renderer.render(scene, camera)
+          renderer.domElement.toBlob((blob) => resolve(blob), 'image/png')
+        })
+    }
+
     domCanvas.addEventListener('pointerdown', handleCanvasPointerDown, { passive: true })
     domCanvas.addEventListener('pointerup', handleCanvasPointerUp, { passive: true })
-    domCanvas.addEventListener('wheel', wakeRenderLoop, { passive: true })
-    domCanvas.addEventListener('touchstart', wakeRenderLoop, { passive: true })
+    domCanvas.addEventListener('wheel', markUserOrbitActivity, { passive: true })
+    domCanvas.addEventListener('touchstart', markUserOrbitActivity, { passive: true })
 
     const pmrem = new THREE.PMREMGenerator(renderer)
     pmrem.compileEquirectangularShader()
@@ -1700,8 +1913,12 @@ varying vec3 vWaterWorldNrm;`
 
     const applyCameraFov = () => {
       const eff = getEffectiveCameraPreset(presetRef.current, mapMetaRef.current)
-      camera.fov = eff.fov ?? computeResponsiveFov(camera.aspect)
-      camera.updateProjectionMatrix()
+      // Frame the car inside the unobstructed area while drawing the stadium edge to edge.
+      const frame = studioFrame.current?.getBoundingClientRect()
+      const width = frame?.width || viewportWidth
+      const height = frame?.height || viewportHeight
+      camera.fov = eff.fov ?? computeResponsiveFov(width / height)
+      camera.setViewOffset(width, height, -(frame?.left ?? 0), -(frame?.top ?? 0), viewportWidth, viewportHeight)
     }
 
     const ensureMoodHdrLoaded = (targetMood: StadiumMood) => {
@@ -1730,7 +1947,7 @@ varying vec3 vWaterWorldNrm;`
           skyHdr.needsUpdate = true
           skyTextures.set(targetMood, skyHdr)
 
-          if (moodRef.current === targetMood) {
+          if (moodRef.current === targetMood && !(moodTransition?.active && !moodTransition.swappedSky)) {
             const meta = mapMetaRef.current
             const useCustomFogSky =
               Boolean(meta?.fog) &&
@@ -1798,12 +2015,107 @@ varying vec3 vWaterWorldNrm;`
       contactShadowBaseOpacity = m.contactShadowOpacity
     }
 
-    const applyMood = (nextMood: StadiumMood) => {
-      const m = MOOD_PRESETS[nextMood]
+    interface MoodVisualState {
+      bgIntensity: number
+      envIntensity: number
+      fogColor: THREE.Color
+      fogDensity: number
+      sunColor: THREE.Color
+      sunIntensity: number
+      sunPos: THREE.Vector3
+      hemiSky: THREE.Color
+      hemiGround: THREE.Color
+      hemiIntensity: number
+      podiumSpot: number
+      podiumFill: number
+      lampPoint: number
+      customLightScale: number
+      mapLampEmissive: number
+      trackBorderEmissive: number
+      stadiumScreenEmissive: number
+      stadiumLightEmissive: number
+      searchlightBeamOpacity: number
+      searchlightBeamColor: THREE.Color
+      cloudColor: THREE.Color
+      cloudOpacity: number
+      moonOpacity: number
+      contactShadowOpacity: number
+      waterColor: THREE.Color
+      exposure: number
+      emissiveBoost: number
+      vehicleLightsOn: number
+    }
+
+    const buildMoodTargetState = (targetMood: StadiumMood): MoodVisualState => {
+      const m = MOOD_PRESETS[targetMood]
       const meta = mapMetaRef.current
       const useCustomFogSky =
         Boolean(meta?.fog) &&
-        (nextMood === (meta?.defaultMood ?? 'sunset') || nextMood === 'night')
+        (targetMood === (meta?.defaultMood ?? 'sunset') || targetMood === 'night')
+      const customLighting = useCustomFogSky ? meta?.lighting : undefined
+      return {
+        bgIntensity: useCustomFogSky && meta?.fog
+          ? (targetMood === 'night' ? 0.72 : (meta.fog.skyIntensity ?? 1.0))
+          : m.skyBgIntensity,
+        envIntensity: useCustomFogSky ? (targetMood === 'night' ? 0.14 : 0.18) : m.envIntensity,
+        fogColor: new THREE.Color(useCustomFogSky && meta?.fog ? meta.fog.color : m.fogColor),
+        fogDensity: useCustomFogSky && meta?.fog ? meta.fog.density : m.fogDensity,
+        sunColor: new THREE.Color(customLighting?.sunColor ?? m.sunColor),
+        sunIntensity: customLighting?.sunIntensity ?? m.sunIntensity,
+        sunPos: new THREE.Vector3(...m.sunPos),
+        hemiSky: new THREE.Color(customLighting?.hemiSky ?? m.hemiSky),
+        hemiGround: new THREE.Color(customLighting?.hemiGround ?? m.hemiGround),
+        hemiIntensity: customLighting?.hemiIntensity ?? m.hemiIntensity,
+        podiumSpot: m.podiumSpotIntensity,
+        podiumFill: m.podiumFillIntensity,
+        lampPoint: m.lampPointIntensity,
+        customLightScale: targetMood === 'day' || targetMood === 'sunrise' ? 0.65 : 1.0,
+        mapLampEmissive: m.mapLampEmissive,
+        trackBorderEmissive: m.trackBorderEmissive,
+        stadiumScreenEmissive: m.stadiumScreenEmissive,
+        stadiumLightEmissive: m.stadiumLightEmissive,
+        searchlightBeamOpacity: m.searchlightBeamOpacity,
+        searchlightBeamColor: new THREE.Color(m.searchlightBeamColor),
+        cloudColor: new THREE.Color(m.cloudColor),
+        cloudOpacity: m.cloudOpacity,
+        moonOpacity: m.moonOpacity,
+        contactShadowOpacity: m.contactShadowOpacity,
+        waterColor: new THREE.Color(m.waterColor),
+        exposure: customLighting?.exposure ?? m.exposure,
+        emissiveBoost: m.emissiveBoost,
+        vehicleLightsOn: moodVehicleLightsOn(targetMood),
+      }
+    }
+
+    const cloneMoodState = (s: MoodVisualState): MoodVisualState => ({
+      ...s,
+      fogColor: s.fogColor.clone(),
+      sunColor: s.sunColor.clone(),
+      sunPos: s.sunPos.clone(),
+      hemiSky: s.hemiSky.clone(),
+      hemiGround: s.hemiGround.clone(),
+      searchlightBeamColor: s.searchlightBeamColor.clone(),
+      cloudColor: s.cloudColor.clone(),
+      waterColor: s.waterColor.clone(),
+    })
+
+    const currentMoodState = buildMoodTargetState(moodRef.current)
+    let moodTransition: {
+      active: boolean
+      elapsed: number
+      duration: number
+      swappedSky: boolean
+      targetMood: StadiumMood
+      from: MoodVisualState
+      to: MoodVisualState
+    } | null = null
+
+    const applyMoodSkyAndEnv = (targetMood: StadiumMood) => {
+      const m = MOOD_PRESETS[targetMood]
+      const meta = mapMetaRef.current
+      const useCustomFogSky =
+        Boolean(meta?.fog) &&
+        (targetMood === (meta?.defaultMood ?? 'sunset') || targetMood === 'night')
 
       if (useCustomFogSky && meta?.fog) {
         if (!customChasmSkyTex || !customChasmEnvRT) {
@@ -1813,14 +2125,10 @@ varying vec3 vWaterWorldNrm;`
         }
         scene.background = customChasmSkyTex
         scene.environment = customChasmEnvRT.texture
-        scene.backgroundIntensity = nextMood === 'night' ? 0.72 : (meta.fog.skyIntensity ?? 1.0)
-        scene.environmentIntensity = nextMood === 'night' ? 0.14 : 0.18
-        sceneFog.color.set(meta.fog.color)
-        sceneFog.density = meta.fog.density
       } else {
-        ensureMoodHdrLoaded(nextMood)
-        const loadedSky = skyTextures.get(nextMood)
-        const loadedEnv = envTargets.get(nextMood)
+        ensureMoodHdrLoaded(targetMood)
+        const loadedSky = skyTextures.get(targetMood)
+        const loadedEnv = envTargets.get(targetMood)
         if (loadedSky && loadedEnv) {
           scene.background = loadedSky
           scene.environment = loadedEnv.texture
@@ -1831,57 +2139,126 @@ varying vec3 vWaterWorldNrm;`
         } else {
           scene.background = new THREE.Color(m.skyFallbackTop)
           if (fallbackEnvRT) fallbackEnvRT.dispose()
-          fallbackEnvRT = pmrem.fromScene(createFallbackEnvScene(nextMood), 0.04)
+          fallbackEnvRT = pmrem.fromScene(createFallbackEnvScene(targetMood), 0.04)
           scene.environment = fallbackEnvRT.texture
         }
-
         if (qualityTierRef.current === 'lite') {
-          evictInactiveMoodHdrs(nextMood)
+          evictInactiveMoodHdrs(targetMood)
         }
-
-        scene.backgroundIntensity = m.skyBgIntensity
-        scene.environmentIntensity = m.envIntensity
-        sceneFog.color.set(m.fogColor)
-        sceneFog.density = m.fogDensity
       }
+    }
 
-      const customLighting = useCustomFogSky ? meta?.lighting : undefined
-      sunLight.color.set(customLighting?.sunColor ?? m.sunColor)
-      sunLight.intensity = customLighting?.sunIntensity ?? m.sunIntensity
-      sunLight.position.set(...m.sunPos)
-      markShadowDirty()
+    const applyMoodVisualState = (s: MoodVisualState, skyDip = 1) => {
+      const meta = mapMetaRef.current
+      scene.backgroundIntensity = s.bgIntensity * skyDip
+      scene.environmentIntensity = s.envIntensity * THREE.MathUtils.lerp(0.88, 1.0, skyDip)
+      sceneFog.color.copy(s.fogColor)
+      sceneFog.density = s.fogDensity
 
-      hemiLight.color.set(customLighting?.hemiSky ?? m.hemiSky)
-      hemiLight.groundColor.set(customLighting?.hemiGround ?? m.hemiGround)
-      hemiLight.intensity = customLighting?.hemiIntensity ?? m.hemiIntensity
+      sunLight.color.copy(s.sunColor)
+      sunLight.intensity = s.sunIntensity
+      sunLight.position.copy(s.sunPos)
 
-      podiumSpot.intensity = m.podiumSpotIntensity
-      podiumFill.intensity = m.podiumFillIntensity
+      hemiLight.color.copy(s.hemiSky)
+      hemiLight.groundColor.copy(s.hemiGround)
+      hemiLight.intensity = s.hemiIntensity
+
+      podiumSpot.intensity = s.podiumSpot
+      podiumFill.intensity = s.podiumFill
       const hasCustomLights = customMapLights.length > 0
       for (const pl of streetLampLights) {
-        pl.intensity = hasCustomLights ? 0.0 : m.lampPointIntensity
+        pl.intensity = hasCustomLights ? 0.0 : s.lampPoint
       }
-      const lightScale = nextMood === 'day' || nextMood === 'sunrise' ? 0.65 : 1.0
       for (const item of customMapLights) {
-        item.light.intensity = item.baseIntensity * lightScale
+        item.light.intensity = item.baseIntensity * s.customLightScale
       }
 
-      applyDynamicMoodMaterials(m)
+      for (const lm of mapLampMaterials) lm.emissiveIntensity = s.mapLampEmissive
+      for (const bm of mapBorderMaterials) bm.emissiveIntensity = meta?.noStadium ? 0.04 : s.trackBorderEmissive
+      for (const sm of stadiumScreenMaterials) sm.emissiveIntensity = s.stadiumScreenEmissive
+      for (const slm of stadiumLightMaterials) slm.emissiveIntensity = s.stadiumLightEmissive
 
-      waterMat.color.set(m.waterColor)
-      renderer.toneMappingExposure = customLighting?.exposure ?? m.exposure
-      sharedUniformsRef.current.uMoodEmissiveBoost.value = m.emissiveBoost
-      sharedUniformsRef.current.uVehicleLightsOn.value = moodVehicleLightsOn(nextMood)
+      if (stadiumBeamMaterial) {
+        const hideStadium = Boolean(meta?.noStadium)
+        stadiumBeamMaterial.opacity = hideStadium ? 0.0 : s.searchlightBeamOpacity
+        stadiumBeamMaterial.color.copy(s.searchlightBeamColor)
+        const showBeams = !hideStadium && s.searchlightBeamOpacity > 0.005
+        for (const beamMesh of stadiumAllBeamMeshes) beamMesh.visible = showBeams
+      }
+      if (batchedStadiumGroup) batchedStadiumGroup.visible = !meta?.noStadium
+      if (animatedFlagsMesh) animatedFlagsMesh.visible = !meta?.noStadium
+
+      const suppressClouds = Boolean(meta?.noStadium) || meta?.fog?.cloudsOpacity === 0
+      if (skyCloudMat && skyCloudMesh) {
+        skyCloudMat.color.copy(s.cloudColor)
+        skyCloudMat.opacity = suppressClouds ? 0 : s.cloudOpacity
+        skyCloudMesh.visible = !suppressClouds && s.cloudOpacity > 0.01
+      }
+      if (skyMoonMat && skyMoonMesh) {
+        skyMoonMat.opacity = suppressClouds ? 0 : s.moonOpacity
+        skyMoonMesh.visible = !suppressClouds && s.moonOpacity > 0.01
+      }
+
+      contactShadowBaseOpacity = s.contactShadowOpacity
+      waterMat.color.copy(s.waterColor)
+      renderer.toneMappingExposure = s.exposure
+      sharedUniformsRef.current.uMoodEmissiveBoost.value = s.emissiveBoost
+      sharedUniformsRef.current.uVehicleLightsOn.value = s.vehicleLightsOn
+    }
+
+    const applyMood = (nextMood: StadiumMood, instant = false) => {
+      const target = buildMoodTargetState(nextMood)
+      const meta = mapMetaRef.current
+      const useCustomFogSky =
+        Boolean(meta?.fog) &&
+        (nextMood === (meta?.defaultMood ?? 'sunset') || nextMood === 'night')
+      if (!useCustomFogSky) {
+        ensureMoodHdrLoaded(nextMood)
+      }
+
+      if (instant || softwareRendererRef.current || !allowMotion()) {
+        moodTransition = null
+        Object.assign(currentMoodState, cloneMoodState(target))
+        applyMoodSkyAndEnv(nextMood)
+        applyMoodVisualState(currentMoodState, 1)
+        markShadowDirty()
+        wakeRenderLoop()
+        return
+      }
+
+      moodTransition = {
+        active: true,
+        elapsed: 0,
+        duration: 0.85,
+        swappedSky: false,
+        targetMood: nextMood,
+        from: cloneMoodState(currentMoodState),
+        to: target,
+      }
       wakeRenderLoop()
     }
+
+    const carRig = new THREE.Group()
+    scene.add(carRig)
+    const carEffects = createCarEffectsController()
 
     if (mapMetaRef.current) {
       rebuildCustomMapLights(mapMetaRef.current)
     }
-    applyMood(moodRef.current)
+    applyMood(moodRef.current, true)
 
-    const carRig = new THREE.Group()
-    scene.add(carRig)
+    const garageSlots: {
+      group: THREE.Group
+      shadow: THREE.Mesh
+      basePos: THREE.Vector3
+      baseRotY: number
+      index: number
+      skin: SkinManifest
+      uniforms: SharedCarUniforms
+      finishMaterials: THREE.MeshPhysicalMaterial[]
+    }[] = []
+    const originalMaterials = new WeakMap<THREE.Mesh, THREE.Material>()
+    let carTemplate: THREE.Group | null = null
     let loadedCarModelUrl: string | null = null
     let loadedCarScene: THREE.Group | null = null
     let carOriginalMaterials: THREE.Material[] = []
@@ -1890,6 +2267,7 @@ varying vec3 vWaterWorldNrm;`
     let activeQualityApplied: QualityTier | null = null
     let activeSkinBaseUrlApplied: string | null = null
     let inFlightSkinKey: string | null = null
+    let inFlightNeighbors: StadiumViewportProps['garageNeighbors']
     let inFlightSkinPromise: Promise<void> | null = null
     let activeSkinResources: SkinGpuResources | null = null
     let skinLoadSeq = 0
@@ -1924,12 +2302,14 @@ varying vec3 vWaterWorldNrm;`
     }
 
     const disposeLoadedCarMesh = () => {
+      carEffects.bindCar(null)
       if (loadedCarScene) {
         carRig.remove(loadedCarScene)
       }
       for (const g of carOriginalGeometries) g.dispose()
       for (const m of carOriginalMaterials) m.dispose()
       loadedCarScene = null
+      carTemplate = null
       loadedCarModelUrl = null
       carOriginalGeometries = []
       carOriginalMaterials = []
@@ -2113,22 +2493,24 @@ varying vec3 vWaterWorldNrm;`
         }
         const origMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material
         if (origMat) {
-          mesh.userData.__origMaterial = origMat
+          originalMaterials.set(mesh, origMat)
           nextOrigMats.add(origMat)
         }
       })
 
       loadedCarModelUrl = modelUrl
       loadedCarScene = gltf.scene
+      carTemplate = gltf.scene.clone()
       carOriginalGeometries = Array.from(nextOrigGeos)
       carOriginalMaterials = Array.from(nextOrigMats)
       carRig.add(gltf.scene)
+      carEffects.bindCar(gltf.scene)
       return gltf.scene
     }
 
     // Persistent LRU GPU texture cache across skin switches so shared chassis/wheel/mask maps
     // and recently visited skins switch in 0ms without re-decoding or re-uploading to WebGL.
-    const MAX_SKIN_TEX_CACHE = 64
+    const getMaxSkinTexCache = () => (qualityTierRef.current === 'high' ? 144 : 64)
     const skinTexCache = new Map<string, { promise: Promise<THREE.Texture>; tex: THREE.Texture | null }>()
     let activeSkinTextureSet = new Set<THREE.Texture>()
 
@@ -2183,10 +2565,38 @@ varying vec3 vWaterWorldNrm;`
       return { promise: entry.promise, alreadyLoaded: false }
     }
 
+    const areSkinTexturesCached = (targetSkin: SkinManifest, targetTier: QualityTier): boolean => {
+      const hasLowRes = targetSkin.hasLowResTextures
+      const has4k = targetSkin.has4kExportTextures
+      const isUrlReady = (rawUrl: string | undefined, isSrgb: boolean) => {
+        if (!rawUrl) return true
+        const resolvedUrl = resolveSkinTextureUrl(rawUrl, targetTier, hasLowRes, has4k)
+        const entry = skinTexCache.get(`${resolvedUrl}|${isSrgb ? 'srgb' : 'lin'}`)
+        return Boolean(entry && entry.tex !== null)
+      }
+      const isPartReady = (part?: SkinPbrPartManifest) =>
+        !part ||
+        (isUrlReady(part.baseUrl, true) &&
+          isUrlReady(part.pbrUrl, false) &&
+          isUrlReady(part.pbrMaskUrl, false) &&
+          isUrlReady(part.colorMaskUrl, false) &&
+          isUrlReady(part.coatAoUrl, false) &&
+          isUrlReady(part.emissiveUrl, false) &&
+          isUrlReady(part.normalUrl, false))
+      return (
+        isPartReady(targetSkin.parts.skin) &&
+        isPartReady(targetSkin.parts.details) &&
+        isPartReady(targetSkin.parts.wheels) &&
+        isUrlReady(targetSkin.parts.glass?.baseUrl, true) &&
+        isUrlReady(targetSkin.parts.glass?.emissiveUrl, false)
+      )
+    }
+
     const trimSkinTexCache = (keepSet: Set<THREE.Texture>) => {
-      if (skinTexCache.size <= MAX_SKIN_TEX_CACHE) return
+      const limit = getMaxSkinTexCache()
+      if (skinTexCache.size <= limit) return
       for (const [k, entry] of skinTexCache) {
-        if (skinTexCache.size <= MAX_SKIN_TEX_CACHE) break
+        if (skinTexCache.size <= limit) break
         if (entry.tex && !keepSet.has(entry.tex)) {
           entry.tex.dispose()
           skinTexCache.delete(k)
@@ -2223,114 +2633,230 @@ varying vec3 vWaterWorldNrm;`
     }
 
     if (prefetchSkinRef) {
-      prefetchSkinRef.current = (s: SkinManifest) => prefetchSkinAssets(s, qualityTierRef.current)
+      prefetchSkinRef.current = (s: SkinManifest, preferredTier?: QualityTier) =>
+        prefetchSkinAssets(s, preferredTier ?? qualityTierRef.current)
     }
 
     const applySkin = (
       targetSkin: SkinManifest,
-      targetTier: QualityTier = qualityTierRef.current
+      targetTier: QualityTier = qualityTierRef.current,
+      isBackgroundUpgrade = false
     ): Promise<void> => {
-      const requestKey = `${targetSkin.id}|${targetTier}|${targetSkin.parts.skin.baseUrl}`
+      const neighbors = neighborsRef.current
+      // On high tier, if 2K isn't cached yet but 1K exists, display 1K immediately and upgrade to 2K in background.
       if (
+        !isBackgroundUpgrade &&
+        targetTier === 'high' &&
+        targetSkin.hasLowResTextures &&
+        !neighbors?.length &&
+        !areSkinTexturesCached(targetSkin, 'high')
+      ) {
+        const fastPath = applySkin(targetSkin, 'lite', false)
+        void fastPath.then(() => {
+          if (
+            disposed ||
+            skinRef.current.id !== targetSkin.id ||
+            qualityTierRef.current !== 'high' ||
+            neighborsRef.current?.length
+          ) {
+            return
+          }
+          void applySkin(targetSkin, 'high', true)
+        })
+        return fastPath
+      }
+
+      const requestKey = `${targetSkin.id}|${targetTier}|${targetSkin.parts.skin.baseUrl}`
+      // Going back while another skin loads must invalidate that pending request.
+      if (
+        !inFlightSkinKey &&
+        garageSlots.length === (neighbors?.length ?? 0) &&
+        garageSlots.every((slot, i) => slot.skin === neighbors?.[i].skin) &&
         activeSkinIdApplied === targetSkin.id &&
         activeQualityApplied === targetTier &&
         activeSkinBaseUrlApplied === targetSkin.parts.skin.baseUrl &&
         activeSkinResources
       ) {
+        // Most garage switches only change paint on the same chassis.
+        neighbors?.forEach(({ config, index }, i) => {
+          const slot = garageSlots[i]
+          slot.index = index
+          updateCarPaint(slot.uniforms, slot.skin, config, slot.finishMaterials)
+        })
+        setLoadError(null)
         return Promise.resolve()
       }
-      if (inFlightSkinKey === requestKey && inFlightSkinPromise) {
+      if (inFlightNeighbors === neighbors && inFlightSkinKey === requestKey && inFlightSkinPromise) {
         return inFlightSkinPromise
       }
 
+      inFlightNeighbors = neighbors
       inFlightSkinKey = requestKey
       const seq = ++skinLoadSeq
       setLoadError(null)
 
-      const hasLowRes = targetSkin.hasLowResTextures
-      const has4k = targetSkin.has4kExportTextures
       const ephemeralTextures: THREE.Texture[] = []
       const usedCachedTextures = new Set<THREE.Texture>()
       const ownedMaterials: THREE.Material[] = []
       let anyPendingNetworkLoad = !(loadedCarScene && loadedCarModelUrl === targetSkin.modelUrl)
 
-      const loadSkinTex = (rawUrl: string, isSrgb: boolean): Promise<THREE.Texture> => {
-        const { promise, alreadyLoaded } = getCachedOrLoadSkinTex(
-          rawUrl,
-          isSrgb,
-          targetTier,
-          hasLowRes,
-          has4k
-        )
-        if (!alreadyLoaded) {
-          anyPendingNetworkLoad = true
+      const loadTextures = (targetSkin: SkinManifest) => {
+        const loadSkinTex = (rawUrl: string, isSrgb: boolean): Promise<THREE.Texture> => {
+          const { promise, alreadyLoaded } = getCachedOrLoadSkinTex(
+            rawUrl,
+            isSrgb,
+            targetTier,
+            targetSkin.hasLowResTextures,
+            targetSkin.has4kExportTextures
+          )
+          if (!alreadyLoaded) {
+            anyPendingNetworkLoad = true
+          }
+          return promise.then((tex) => {
+            usedCachedTextures.add(tex)
+            return tex
+          })
         }
-        return promise.then((tex) => {
-          usedCachedTextures.add(tex)
-          return tex
+
+        const loadPartTextures = async (part: SkinPbrPartManifest): Promise<ResolvedPbrPartTextures> => {
+          const [base, pbr, pbrMask, colorMask, coatAo, emissive, normal] = await Promise.all([
+            loadSkinTex(part.baseUrl, true),
+            part.pbrUrl ? loadSkinTex(part.pbrUrl, false) : Promise.resolve(blackFallbackTex),
+            part.pbrMaskUrl
+              ? loadSkinTex(part.pbrMaskUrl, false)
+              : Promise.resolve(
+                  (() => {
+                    const r = Math.round(THREE.MathUtils.clamp(part.defaultRoughness ?? 0.5, 0, 1) * 255)
+                    const g = Math.round(THREE.MathUtils.clamp(part.defaultMetalness ?? 0.0, 0, 1) * 255)
+                    const fallback = createSolid1x1Texture(r, g, 255, 0)
+                    ephemeralTextures.push(fallback)
+                    return fallback
+                  })()
+                ),
+            part.colorMaskUrl ? loadSkinTex(part.colorMaskUrl, false) : Promise.resolve(blackFallbackTex),
+            part.coatAoUrl ? loadSkinTex(part.coatAoUrl, false) : Promise.resolve(coatAoFallbackTex),
+            part.emissiveUrl ? loadSkinTex(part.emissiveUrl, false) : Promise.resolve(blackFallbackTex),
+            part.normalUrl ? loadSkinTex(part.normalUrl, false) : Promise.resolve(null),
+          ])
+          return { base, pbr, pbrMask, colorMask, coatAo, emissive, normal }
+        }
+
+        const loadGlassTextures = async (
+          glassSpec: SkinGlassPartManifest | undefined
+        ): Promise<{ base: THREE.Texture | null; emissive: THREE.Texture }> => {
+          const [base, emissive] = await Promise.all([
+            glassSpec?.baseUrl ? loadSkinTex(glassSpec.baseUrl, true) : Promise.resolve(null),
+            glassSpec?.emissiveUrl ? loadSkinTex(glassSpec.emissiveUrl, false) : Promise.resolve(blackFallbackTex),
+          ])
+          return { base, emissive }
+        }
+
+        return Promise.all([
+          loadPartTextures(targetSkin.parts.skin),
+          targetSkin.parts.details ? loadPartTextures(targetSkin.parts.details) : null,
+          targetSkin.parts.wheels ? loadPartTextures(targetSkin.parts.wheels) : null,
+          loadGlassTextures(targetSkin.parts.glass),
+        ])
+      }
+
+      const paintCar = (
+        carScene: THREE.Group,
+        targetSkin: SkinManifest,
+        setup: SkinStudioConfig,
+        shared: SharedCarUniforms,
+        [skinTex, detailsTex, wheelsTex, glassTex]: Awaited<ReturnType<typeof loadTextures>>
+      ) => {
+        const zeroOffset = new THREE.Vector3(0, 0, 0)
+        const skinAllowsSecondary = Boolean(targetSkin.studio.secondaryZone)
+        const iridescenceActive = setup.finish === 'pearlescent'
+        const nextFinishMaterials: THREE.MeshPhysicalMaterial[] = []
+
+        const skinMat = buildTrackmaniaPbrMaterial(
+          `${targetSkin.id}_Skin`,
+          targetSkin.id,
+          targetSkin.parts.skin,
+          skinTex,
+          shared,
+          zeroOffset,
+          skinAllowsSecondary,
+          iridescenceActive
+        )
+        ownedMaterials.push(skinMat)
+        if (targetSkin.parts.skin.finishApplies) {
+          nextFinishMaterials.push(skinMat)
+        }
+
+        let detailsMat: THREE.MeshPhysicalMaterial | null = null
+        if (targetSkin.parts.details && detailsTex) {
+          detailsMat = buildTrackmaniaPbrMaterial(
+            `${targetSkin.id}_Details`,
+            targetSkin.id,
+            targetSkin.parts.details,
+            detailsTex,
+            shared,
+            zeroOffset,
+            skinAllowsSecondary,
+            iridescenceActive
+          )
+          ownedMaterials.push(detailsMat)
+          if (targetSkin.parts.details.finishApplies) {
+            nextFinishMaterials.push(detailsMat)
+          }
+        }
+
+        const glassMat = buildGlassMaterial(targetSkin.parts.glass, glassTex, shared)
+        ownedMaterials.push(glassMat)
+
+        carScene.traverse((obj) => {
+          if (!(obj as THREE.Mesh).isMesh) return
+          const mesh = obj as THREE.Mesh
+          const origMat = originalMaterials.get(mesh) ?? mesh.material
+
+          if (mesh.name === 'Body_Skin') {
+            mesh.material = skinMat
+          } else if (mesh.name === 'Body_Details') {
+            mesh.material = detailsMat ?? origMat
+          } else if (mesh.name === 'Body_Glass') {
+            mesh.material = glassMat
+            mesh.castShadow = false
+          } else if (mesh.name.startsWith('Wheel_')) {
+            if (targetSkin.parts.wheels && wheelsTex) {
+              const wheelMat = buildTrackmaniaPbrMaterial(
+                `${targetSkin.id}_${mesh.name}`,
+                targetSkin.id,
+                targetSkin.parts.wheels,
+                wheelsTex,
+                shared,
+                mesh.position.clone(),
+                skinAllowsSecondary,
+                iridescenceActive
+              )
+              ownedMaterials.push(wheelMat)
+              if (targetSkin.parts.wheels.finishApplies) {
+                nextFinishMaterials.push(wheelMat)
+              }
+              mesh.material = wheelMat
+            } else {
+              mesh.material = origMat
+            }
+          }
         })
+        return nextFinishMaterials
       }
 
-      const loadPartTextures = async (part: SkinPbrPartManifest): Promise<ResolvedPbrPartTextures> => {
-        const [base, pbr, pbrMask, colorMask, coatAo, emissive, normal] = await Promise.all([
-          loadSkinTex(part.baseUrl, true),
-          part.pbrUrl ? loadSkinTex(part.pbrUrl, false) : Promise.resolve(blackFallbackTex),
-          part.pbrMaskUrl
-            ? loadSkinTex(part.pbrMaskUrl, false)
-            : Promise.resolve(
-                (() => {
-                  const r = Math.round(THREE.MathUtils.clamp(part.defaultRoughness ?? 0.5, 0, 1) * 255)
-                  const g = Math.round(THREE.MathUtils.clamp(part.defaultMetalness ?? 0.0, 0, 1) * 255)
-                  const fallback = createSolid1x1Texture(r, g, 255, 0)
-                  ephemeralTextures.push(fallback)
-                  return fallback
-                })()
-              ),
-          part.colorMaskUrl ? loadSkinTex(part.colorMaskUrl, false) : Promise.resolve(blackFallbackTex),
-          part.coatAoUrl ? loadSkinTex(part.coatAoUrl, false) : Promise.resolve(coatAoFallbackTex),
-          part.emissiveUrl ? loadSkinTex(part.emissiveUrl, false) : Promise.resolve(blackFallbackTex),
-          part.normalUrl ? loadSkinTex(part.normalUrl, false, ) : Promise.resolve(null),
-        ])
-        return { base, pbr, pbrMask, colorMask, coatAo, emissive, normal }
-      }
-
-      const loadGlassTextures = async (
-        glassSpec: SkinGlassPartManifest | undefined
-      ): Promise<{ base: THREE.Texture | null; emissive: THREE.Texture }> => {
-        const [base, emissive] = await Promise.all([
-          glassSpec?.baseUrl ? loadSkinTex(glassSpec.baseUrl, true) : Promise.resolve(null),
-          glassSpec?.emissiveUrl ? loadSkinTex(glassSpec.emissiveUrl, false) : Promise.resolve(blackFallbackTex),
-        ])
-        return { base, emissive }
-      }
-
-      // Kick off texture lookups synchronously so we know if everything is already in GPU cache
-      const skinPartPromise = loadPartTextures(targetSkin.parts.skin)
-      const detailsPartPromise = targetSkin.parts.details
-        ? loadPartTextures(targetSkin.parts.details)
-        : Promise.resolve(null)
-      const wheelsPartPromise = targetSkin.parts.wheels
-        ? loadPartTextures(targetSkin.parts.wheels)
-        : Promise.resolve(null)
-      const glassPartPromise = loadGlassTextures(targetSkin.parts.glass)
-
-      if (anyPendingNetworkLoad || !mapReady) {
+      const textures = loadTextures(targetSkin)
+      const sideTextures = (neighbors ?? []).map(({ skin }) => skin === targetSkin ? textures : loadTextures(skin))
+      if (!isBackgroundUpgrade && (anyPendingNetworkLoad || !mapReady)) {
         updateLoadingCar(true)
       }
 
-      const loadPromise = (async () => {
-        if (anyPendingNetworkLoad && mapReady) {
-          await waitForNextPaint()
-        }
-        return Promise.all([
-          ensureCarModelLoaded(targetSkin.modelUrl),
-          skinPartPromise,
-          detailsPartPromise,
-          wheelsPartPromise,
-          glassPartPromise,
-        ])
-      })()
-        .then(([carScene, skinTex, detailsTex, wheelsTex, glassTex]) => {
+      const loadPromise = Promise.all([
+        ensureCarModelLoaded(targetSkin.modelUrl),
+        textures,
+        Promise.all(sideTextures),
+        !isBackgroundUpgrade && anyPendingNetworkLoad && mapReady ? waitForNextPaint() : null,
+      ])
+        .then(([carScene, mainTextures, otherTextures]) => {
           if (disposed || seq !== skinLoadSeq) {
             disposeSkinGpuResources({ textures: ephemeralTextures, materials: ownedMaterials })
             return
@@ -2339,80 +2865,29 @@ varying vec3 vWaterWorldNrm;`
           inFlightSkinPromise = null
 
           const shared = sharedUniformsRef.current
-          const zeroOffset = new THREE.Vector3(0, 0, 0)
-          const skinAllowsSecondary = Boolean(targetSkin.studio.secondaryZone)
-          const iridescenceActive = configRef.current.finish === 'pearlescent'
-          const nextFinishMaterials: THREE.MeshPhysicalMaterial[] = []
+          const nextFinishMaterials = paintCar(carScene, targetSkin, configRef.current, shared, mainTextures)
+          for (const slot of garageSlots) carRig.remove(slot.group)
+          garageSlots.length = 0
 
-          const skinMat = buildTrackmaniaPbrMaterial(
-            `${targetSkin.id}_Skin`,
-            targetSkin.id,
-            targetSkin.parts.skin,
-            skinTex,
-            shared,
-            zeroOffset,
-            skinAllowsSecondary,
-            iridescenceActive
-          )
-          ownedMaterials.push(skinMat)
-          if (targetSkin.parts.skin.finishApplies) {
-            nextFinishMaterials.push(skinMat)
-          }
-
-          let detailsMat: THREE.MeshPhysicalMaterial | null = null
-          if (targetSkin.parts.details && detailsTex) {
-            detailsMat = buildTrackmaniaPbrMaterial(
-              `${targetSkin.id}_Details`,
-              targetSkin.id,
-              targetSkin.parts.details,
-              detailsTex,
-              shared,
-              zeroOffset,
-              skinAllowsSecondary,
-              iridescenceActive
-            )
-            ownedMaterials.push(detailsMat)
-            if (targetSkin.parts.details.finishApplies) {
-              nextFinishMaterials.push(detailsMat)
-            }
-          }
-
-          const glassMat = buildGlassMaterial(targetSkin.parts.glass, glassTex, shared)
-          ownedMaterials.push(glassMat)
-
-          carScene.traverse((obj) => {
-            if (!(obj as THREE.Mesh).isMesh) return
-            const mesh = obj as THREE.Mesh
-            const origMat = (mesh.userData.__origMaterial as THREE.Material | undefined) ?? mesh.material
-
-            if (mesh.name === 'Body_Skin') {
-              mesh.material = skinMat
-            } else if (mesh.name === 'Body_Details') {
-              mesh.material = detailsMat ?? origMat
-            } else if (mesh.name === 'Body_Glass') {
-              mesh.material = glassMat
-              mesh.castShadow = false
-            } else if (mesh.name.startsWith('Wheel_')) {
-              if (targetSkin.parts.wheels && wheelsTex) {
-                const wheelMat = buildTrackmaniaPbrMaterial(
-                  `${targetSkin.id}_${mesh.name}`,
-                  targetSkin.id,
-                  targetSkin.parts.wheels,
-                  wheelsTex,
-                  shared,
-                  mesh.position.clone(),
-                  skinAllowsSecondary,
-                  iridescenceActive
-                )
-                ownedMaterials.push(wheelMat)
-                if (targetSkin.parts.wheels.finishApplies) {
-                  nextFinishMaterials.push(wheelMat)
-                }
-                mesh.material = wheelMat
-              } else {
-                mesh.material = origMat
-              }
-            }
+          neighbors?.forEach(({ skin, config, index }, i) => {
+            const slot = new THREE.Group()
+            const side = neighbors.length === 2 && i === 0 ? -1 : 1
+            const basePos = new THREE.Vector3(side * 3.3, 0, neighbors.length === 2 ? -1.35 : -0.8)
+            const baseRotY = -side * 0.18
+            slot.position.copy(basePos)
+            slot.rotation.y = baseRotY
+            const model = carTemplate!.clone()
+            const shadow = contactShadowMesh.clone()
+            shadow.rotation.set(-Math.PI / 2, 0, 0)
+            shadow.position.set(0, 0.012, -0.02)
+            const uniforms = createCarUniforms(skin, config, moodRef.current)
+            uniforms.uTime = shared.uTime
+            uniforms.uVehicleLightsOn = shared.uVehicleLightsOn
+            uniforms.uMoodEmissiveBoost = shared.uMoodEmissiveBoost
+            const finishMaterials = paintCar(model, skin, config, uniforms, otherTextures[i])
+            slot.add(model, shadow)
+            carRig.add(slot)
+            garageSlots.push({ group: slot, shadow, basePos, baseRotY, index, skin, uniforms, finishMaterials })
           })
 
           const prevResources = activeSkinResources
@@ -2439,7 +2914,9 @@ varying vec3 vWaterWorldNrm;`
           if (disposed || seq !== skinLoadSeq) return
           inFlightSkinKey = null
           inFlightSkinPromise = null
-          setLoadError(err instanceof Error ? err.message : 'Failed to load skin assets')
+          if (!isBackgroundUpgrade) {
+            setLoadError(err instanceof Error ? err.message : 'Failed to load skin assets')
+          }
           updateLoadingCar(false)
         })
 
@@ -2474,7 +2951,7 @@ varying vec3 vWaterWorldNrm;`
 
         const currentSkin = skinRef.current
         const needsSkinReload =
-          Boolean(currentSkin.hasLowResTextures) ||
+          Boolean(currentSkin.hasLowResTextures || neighborsRef.current?.length) ||
           activeSkinIdApplied !== currentSkin.id ||
           activeSkinBaseUrlApplied !== currentSkin.parts.skin.baseUrl ||
           !activeSkinResources
@@ -2593,7 +3070,7 @@ varying vec3 vWaterWorldNrm;`
         appliedEnvSignature = nextEnvSig
         disposeCustomChasmSky()
         rebuildCustomMapLights(nextMeta)
-        applyMood(moodRef.current)
+        applyMood(moodRef.current, true)
       }
 
       applyCameraFov()
@@ -2619,6 +3096,10 @@ varying vec3 vWaterWorldNrm;`
       applyQualityTier,
       applyMapMeta,
       applyCameraFov,
+      setShowcase,
+      setDriving: carEffects.setDriving,
+      triggerTaillightFlash: carEffects.triggerTaillightFlash,
+      triggerGarageSlide: carEffects.triggerGarageSlide,
       ensureOuterArenaLoaded,
       wakeRenderLoop,
     }
@@ -2645,29 +3126,28 @@ varying vec3 vWaterWorldNrm;`
       ensureOuterArenaLoaded()
     }
 
-    const resizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const w = Math.max(Math.floor(entry.contentRect.width), 200)
-        const h = Math.max(Math.floor(entry.contentRect.height), 200)
+    const resizeObserver = new ResizeObserver(() => {
+      const w = Math.max(container.clientWidth, 200)
+      const h = Math.max(container.clientHeight, 200)
+      if (w !== viewportWidth || h !== viewportHeight) {
         viewportWidth = w
         viewportHeight = h
-        const nextAspect = w / h
-        camera.aspect = nextAspect
-        const eff = getEffectiveCameraPreset(presetRef.current, mapMetaRef.current)
-        camera.fov = eff.fov ?? computeResponsiveFov(nextAspect)
-        camera.updateProjectionMatrix()
-        const dpr = getTargetDpr(qualityTierRef.current)
-        renderer.setPixelRatio(dpr)
+        renderer.setPixelRatio(getTargetDpr(qualityTierRef.current))
         renderer.setSize(w, h)
-        wakeRenderLoop()
       }
+      applyCameraFov()
+      wakeRenderLoop()
     })
     resizeObserver.observe(container)
+    if (studioFrame.current) resizeObserver.observe(studioFrame.current)
 
     let rafId = 0
     let prevTime = performance.now()
+    let effectsAnimating = false
     const sweepEuler = new THREE.Euler()
     const sweepQuat = new THREE.Quaternion()
+    const idleOffset = new THREE.Vector3()
+    const idleSpherical = new THREE.Spherical()
 
     const handleVisibilityChange = () => {
       prevTime = performance.now()
@@ -2688,19 +3168,35 @@ varying vec3 vWaterWorldNrm;`
 
       const currentTier = qualityTierRef.current
       const isUnderbody = presetRef.current === 'underbody'
-      const targetLiftY = isUnderbody ? 1.32 : 0.0
-      const targetRollZ = isUnderbody ? -0.48 : 0.0
+      const targetLiftY = isUnderbody ? 1.32 : (tour?.lift ?? 0) * 1.32
+      const targetRollZ = isUnderbody ? -0.48 : (tour?.lift ?? 0) * -0.86
       const liftAnimating =
         Math.abs(carRig.position.y - targetLiftY) > 0.002 ||
         Math.abs(carRig.rotation.z - targetRollZ) > 0.002
+      const moodAnimating = Boolean(moodTransition?.active)
+      const idleOrbitActive =
+        idleOrbitRef.current &&
+        allowMotion() &&
+        !softwareRendererRef.current &&
+        !tour &&
+        !photoModeRef.current &&
+        !placingCarRef.current &&
+        !downloadingSkinRef.current &&
+        !isSceneLoading &&
+        !cameraGoalRef.current.active &&
+        !isUserInteracting &&
+        now - lastUserOrbitMs > 9000
 
       // On software WebGL (Graphics Acceleration off), render 0 FPS when idle so UI controls never freeze
       if (
         softwareRendererRef.current &&
+        !tour &&
         !isSceneLoading &&
         !softwareNeedsRender &&
         !cameraGoalRef.current.active &&
         !liftAnimating &&
+        !moodAnimating &&
+        !effectsAnimating &&
         !isUserInteracting
       ) {
         prevTime = now
@@ -2710,6 +3206,10 @@ varying vec3 vWaterWorldNrm;`
       // On 'lite' tier, throttle idle parked frames to ~12 FPS (83 ms) after 400 ms of inactivity
       if (
         !softwareRendererRef.current &&
+        !tour &&
+        !idleOrbitActive &&
+        !moodAnimating &&
+        !effectsAnimating &&
         currentTier === 'lite' &&
         !isSceneLoading &&
         !cameraGoalRef.current.active &&
@@ -2802,6 +3302,83 @@ varying vec3 vWaterWorldNrm;`
         }
       }
 
+      if (moodTransition?.active) {
+        moodTransition.elapsed += dt
+        const rawT = Math.min(1, moodTransition.elapsed / moodTransition.duration)
+        const t = THREE.MathUtils.smoothstep(rawT, 0, 1)
+        const { from, to } = moodTransition
+
+        currentMoodState.bgIntensity = THREE.MathUtils.lerp(from.bgIntensity, to.bgIntensity, t)
+        currentMoodState.envIntensity = THREE.MathUtils.lerp(from.envIntensity, to.envIntensity, t)
+        currentMoodState.fogColor.copy(from.fogColor).lerp(to.fogColor, t)
+        currentMoodState.fogDensity = THREE.MathUtils.lerp(from.fogDensity, to.fogDensity, t)
+        currentMoodState.sunColor.copy(from.sunColor).lerp(to.sunColor, t)
+        currentMoodState.sunIntensity = THREE.MathUtils.lerp(from.sunIntensity, to.sunIntensity, t)
+        currentMoodState.sunPos.copy(from.sunPos).lerp(to.sunPos, t)
+        currentMoodState.hemiSky.copy(from.hemiSky).lerp(to.hemiSky, t)
+        currentMoodState.hemiGround.copy(from.hemiGround).lerp(to.hemiGround, t)
+        currentMoodState.hemiIntensity = THREE.MathUtils.lerp(from.hemiIntensity, to.hemiIntensity, t)
+        currentMoodState.podiumSpot = THREE.MathUtils.lerp(from.podiumSpot, to.podiumSpot, t)
+        currentMoodState.podiumFill = THREE.MathUtils.lerp(from.podiumFill, to.podiumFill, t)
+        currentMoodState.lampPoint = THREE.MathUtils.lerp(from.lampPoint, to.lampPoint, t)
+        currentMoodState.customLightScale = THREE.MathUtils.lerp(from.customLightScale, to.customLightScale, t)
+        currentMoodState.mapLampEmissive = THREE.MathUtils.lerp(from.mapLampEmissive, to.mapLampEmissive, t)
+        currentMoodState.trackBorderEmissive = THREE.MathUtils.lerp(from.trackBorderEmissive, to.trackBorderEmissive, t)
+        currentMoodState.stadiumScreenEmissive = THREE.MathUtils.lerp(from.stadiumScreenEmissive, to.stadiumScreenEmissive, t)
+        currentMoodState.stadiumLightEmissive = THREE.MathUtils.lerp(from.stadiumLightEmissive, to.stadiumLightEmissive, t)
+        currentMoodState.searchlightBeamOpacity = THREE.MathUtils.lerp(from.searchlightBeamOpacity, to.searchlightBeamOpacity, t)
+        currentMoodState.searchlightBeamColor.copy(from.searchlightBeamColor).lerp(to.searchlightBeamColor, t)
+        currentMoodState.cloudColor.copy(from.cloudColor).lerp(to.cloudColor, t)
+        currentMoodState.cloudOpacity = THREE.MathUtils.lerp(from.cloudOpacity, to.cloudOpacity, t)
+        currentMoodState.moonOpacity = THREE.MathUtils.lerp(from.moonOpacity, to.moonOpacity, t)
+        currentMoodState.contactShadowOpacity = THREE.MathUtils.lerp(from.contactShadowOpacity, to.contactShadowOpacity, t)
+        currentMoodState.waterColor.copy(from.waterColor).lerp(to.waterColor, t)
+        currentMoodState.exposure = THREE.MathUtils.lerp(from.exposure, to.exposure, t)
+        currentMoodState.emissiveBoost = THREE.MathUtils.lerp(from.emissiveBoost, to.emissiveBoost, t)
+        currentMoodState.vehicleLightsOn = THREE.MathUtils.lerp(from.vehicleLightsOn, to.vehicleLightsOn, t)
+
+        if (!moodTransition.swappedSky && rawT >= 0.45) {
+          moodTransition.swappedSky = true
+          applyMoodSkyAndEnv(moodTransition.targetMood)
+        }
+        // Subtle exposure-matched dip around the HDR sky swap so transitions feel seamless
+        const swapDist = Math.abs(rawT - 0.45)
+        const skyDip = 1.0 - 0.22 * Math.exp(-swapDist * swapDist * 42)
+        applyMoodVisualState(currentMoodState, skyDip)
+        markShadowDirty()
+
+        if (rawT >= 1) {
+          applyMoodVisualState(currentMoodState, 1)
+          moodTransition = null
+        }
+      }
+
+      const effectsResult = carEffects.update(
+        isSceneLoading ? 0 : dt,
+        garageSlots,
+        allowMotion()
+      )
+      effectsAnimating = effectsResult.isAnimating
+
+      if (effectsResult.carOffsetX !== 0 || effectsResult.carOffsetZ !== 0 || effectsResult.carOffsetYaw !== 0) {
+        const yawRad = ((mapMetaRef.current?.carYaw ?? 0) * Math.PI) / 180
+        const cosY = Math.cos(yawRad)
+        const sinY = Math.sin(yawRad)
+        const localX = effectsResult.carOffsetX
+        const localZ = effectsResult.carOffsetZ - 0.02
+        contactShadowMesh.position.set(
+          localX * cosY + localZ * sinY,
+          0.012,
+          -localX * sinY + localZ * cosY
+        )
+        contactShadowMesh.rotation.y = yawRad + effectsResult.carOffsetYaw
+        markShadowDirty()
+      } else {
+        const yawRad = ((mapMetaRef.current?.carYaw ?? 0) * Math.PI) / 180
+        contactShadowMesh.position.set(Math.sin(yawRad) * -0.02, 0.012, Math.cos(yawRad) * -0.02)
+        contactShadowMesh.rotation.y = yawRad
+      }
+
       if (liftAnimating) {
         const lerpAlpha = 1 - Math.exp(-dt * 6.5)
         carRig.position.y = THREE.MathUtils.lerp(carRig.position.y, targetLiftY, lerpAlpha)
@@ -2816,15 +3393,38 @@ varying vec3 vWaterWorldNrm;`
         markShadowDirty()
       }
 
-      if (cameraGoalRef.current.active) {
-        const camAlpha = 1 - Math.exp(-dt * 5.8)
-        camera.position.lerp(cameraGoalRef.current.pos, camAlpha)
-        controls.target.lerp(cameraGoalRef.current.target, camAlpha)
-        if (
-          camera.position.distanceTo(cameraGoalRef.current.pos) < 0.025 &&
-          controls.target.distanceTo(cameraGoalRef.current.target) < 0.025
-        ) {
-          cameraGoalRef.current.active = false
+      if (tour) {
+        tour.update(isSceneLoading ? 0 : rawDtSec)
+        u.uBrake.value = Math.max(tour.brake, effectsResult.brake)
+      } else {
+        u.uBrake.value = Math.max(brakingRef.current ? 1 : 0, effectsResult.brake)
+        if (cameraGoalRef.current.active) {
+          lastUserOrbitMs = now
+          idleOrbitSpeed = 0
+          const camAlpha = 1 - Math.exp(-dt * 5.8)
+          const goal = cameraGoalRef.current
+          const from = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target))
+          const to = new THREE.Spherical().setFromVector3(goal.pos.clone().sub(goal.target))
+          const turn = to.theta - from.theta
+          controls.target.lerp(goal.target, camAlpha)
+          camera.position.setFromSphericalCoords(
+            THREE.MathUtils.lerp(from.radius, to.radius, camAlpha),
+            THREE.MathUtils.lerp(from.phi, to.phi, camAlpha),
+            from.theta + Math.atan2(Math.sin(turn), Math.cos(turn)) * camAlpha
+          ).add(controls.target)
+          if (
+            camera.position.distanceTo(cameraGoalRef.current.pos) < 0.025 &&
+            controls.target.distanceTo(cameraGoalRef.current.target) < 0.025
+          ) {
+            cameraGoalRef.current.active = false
+          }
+        } else if (idleOrbitActive) {
+          idleOrbitSpeed = THREE.MathUtils.lerp(idleOrbitSpeed, 0.11, 1 - Math.exp(-dt * 1.4))
+          idleOffset.copy(camera.position).sub(controls.target)
+          idleSpherical.setFromVector3(idleOffset)
+          idleSpherical.theta += idleOrbitSpeed * dt
+          idleOffset.setFromSpherical(idleSpherical)
+          camera.position.copy(controls.target).add(idleOffset)
         }
       }
 
@@ -2864,6 +3464,7 @@ varying vec3 vWaterWorldNrm;`
       contactShadowMat.opacity = contactShadowBaseOpacity * (1.0 - liftRatio * 0.92)
       if (activeSkinResources) {
         contactShadowMesh.visible = !isBelowGround && contactShadowMat.opacity > 0.01
+        for (const slot of garageSlots) slot.shadow.visible = contactShadowMesh.visible
       }
       if (batchedMapGroup) {
         batchedMapGroup.visible = !isBelowGround
@@ -2893,6 +3494,9 @@ varying vec3 vWaterWorldNrm;`
       if (captureCameraRef) {
         captureCameraRef.current = null
       }
+      if (captureScreenshotRef) {
+        captureScreenshotRef.current = null
+      }
       if (prefetchSkinRef) {
         prefetchSkinRef.current = null
       }
@@ -2902,8 +3506,8 @@ varying vec3 vWaterWorldNrm;`
       }
       domCanvas.removeEventListener('pointerdown', handleCanvasPointerDown)
       domCanvas.removeEventListener('pointerup', handleCanvasPointerUp)
-      domCanvas.removeEventListener('wheel', wakeRenderLoop)
-      domCanvas.removeEventListener('touchstart', wakeRenderLoop)
+      domCanvas.removeEventListener('wheel', markUserOrbitActivity)
+      domCanvas.removeEventListener('touchstart', markUserOrbitActivity)
       controls.removeEventListener('start', handleControlStart)
       controls.removeEventListener('change', wakeRenderLoop)
       controls.removeEventListener('end', handleControlEnd)
