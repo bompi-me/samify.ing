@@ -57,6 +57,7 @@ import { LegalModal } from './components/LegalModal'
 import { SkinUploaderModal } from './components/SkinUploaderModal'
 import { WelcomeModal } from './components/WelcomeModal'
 import { CAMERA_VIEW_OPTIONS, PreviewControls } from './components/PreviewControls'
+import { MoodIsland } from './components/MoodIsland'
 import { StadiumViewport } from './components/StadiumViewport'
 import { AccountPill } from './components/ui/AccountPill'
 import { ChamferFrame } from './components/ui/ChamferFrame'
@@ -392,7 +393,7 @@ function App() {
   const [confirmDownloadOpen, setConfirmDownloadOpen] = React.useState(false)
   const [garageOpen, setGarageOpen] = React.useState(false)
   const [garageIndex, setGarageIndex] = React.useState(0)
-  const [garageSwitch, setGarageSwitch] = React.useState<{ seq: number; dir: number }>({ seq: 0, dir: 0 })
+  const [garageSwitch, setGarageSwitch] = React.useState<{ seq: number; dir: number; mode: 'slide' | 'jump' }>({ seq: 0, dir: 0, mode: 'slide' })
   const [remoteEntries, setGarageEntries] = React.useState<GarageEntry[] | null>(null)
   const [garageFailed, setGarageFailed] = React.useState(false)
   const [localEntries, setLocalEntries] = React.useState<GarageEntry[]>([])
@@ -1009,10 +1010,13 @@ function App() {
   const requiresCreditSpend = !activeSkinIsStandard && !isConfigUnlocked && !isStaff
 
   const localGarage = IS_LOCAL_DEV && !session?.configured
-  const localTopo = getSkinById('ltw-topo', remoteSkins)
+  const localGarageSeedSkin = React.useMemo(
+    () => getSkinById('ltw-topo', remoteSkins) ?? remoteSkins.find((s) => !isStandardSkin(s)),
+    [remoteSkins]
+  )
   React.useEffect(() => {
-    if (!IS_LOCAL_DEV || session?.configured !== false || !localTopo) return
-    const defaults = localTopo.studio.defaults
+    if (!localGarage || !localGarageSeedSkin) return
+    const defaults = localGarageSeedSkin.studio.defaults
     const setups: SkinStudioConfig[] = [
       { ...defaults, colors: ['#00E5FF', '#102451'], angle: 45 },
       { ...defaults, colors: ['#FF4C12', '#FFCA45'], angle: 135, gradientOffset: 15 },
@@ -1024,13 +1028,33 @@ function App() {
       { ...defaults, colors: ['#22FFC2', '#6222FF'], angle: 110, gradientOffset: -25 },
       { ...defaults, colors: ['#FFB000', '#FFB000'], mode: 'solid' },
       { ...defaults, colors: ['#ED2478', '#39112C'], angle: 60, gradientOffset: 10 },
+      { ...defaults, colors: ['#38BDF8', '#1E3A8A'], angle: 120, gradientOffset: -15 },
+      { ...defaults, colors: ['#F43F5E', '#FB923C'], angle: 35, gradientOffset: 5 },
+      { ...defaults, colors: ['#34D399', '#064E3B'], angle: 150, gradientOffset: 20 },
+      { ...defaults, colors: ['#FDE047', '#DC2626'], angle: 75 },
+      { ...defaults, colors: ['#E879F9', '#4C1D95'], angle: 20, gradientOffset: -20 },
+      { ...defaults, colors: ['#0EA5E9', '#0EA5E9'], mode: 'solid' },
+      { ...defaults, colors: ['#FB7185', '#1F2937'], angle: 165, gradientOffset: 10 },
+      { ...defaults, colors: ['#A3E635', '#14B8A6'], angle: 55, gradientOffset: -5 },
+      { ...defaults, colors: ['#F59E0B', '#451A03'], angle: 140, gradientOffset: 15 },
+      { ...defaults, colors: ['#818CF8', '#EC4899'], angle: 85, gradientOffset: -15 },
+      { ...defaults, colors: ['#14B8A6', '#0F172A'], angle: 10 },
+      { ...defaults, colors: ['#F97316', '#F97316'], mode: 'solid' },
+      { ...defaults, colors: ['#67E8F9', '#C084FC'], angle: 100, gradientOffset: 25 },
+      { ...defaults, colors: ['#FACC15', '#16A34A'], angle: 40, gradientOffset: -10 },
+      { ...defaults, colors: ['#F87171', '#7F1D1D'], angle: 170 },
+      { ...defaults, colors: ['#C084FC', '#1E1B4B'], angle: 65, gradientOffset: 20 },
+      { ...defaults, colors: ['#2DD4BF', '#2563EB'], angle: 125, gradientOffset: -20 },
+      { ...defaults, colors: ['#E2E8F0', '#E2E8F0'], mode: 'solid' },
+      { ...defaults, colors: ['#FB923C', '#9333EA'], angle: 50, gradientOffset: 5 },
+      { ...defaults, colors: ['#4ADE80', '#052E16'], angle: 155, gradientOffset: -5 },
     ]
     const createdAt = new Date().toISOString()
-    const entries = setups.map(config => ({ skinId: localTopo.id, config, createdAt }))
-    const hashes = new Set(setups.map(config => computeConfigHash(localTopo.id, config)))
+    const entries = setups.map(config => ({ skinId: localGarageSeedSkin.id, config, createdAt }))
+    const hashes = new Set(setups.map(config => computeConfigHash(localGarageSeedSkin.id, config)))
     setLocalEntries(prev => [...prev.filter(e => !hashes.has(computeConfigHash(e.skinId, e.config))), ...entries])
     setUnlockedHashes(prev => new Set([...prev, ...hashes]))
-  }, [localTopo, session?.configured])
+  }, [localGarageSeedSkin, session?.configured])
 
   const garageEntries = localGarage ? localEntries : remoteEntries
   const garageEntry = garageOpen ? garageEntries?.[garageIndex] : undefined
@@ -1039,12 +1063,12 @@ function App() {
   const garageNeighbors = React.useMemo(() => {
     if (!garageSkin || !garageEntries || garageEntries.length < 2) return
     const count = garageEntries.length
-    const offsets = count === 2 ? [1] : [-1, 1]
+    const offsets = count === 2 ? [1] : [-2, -1, 1, 2]
     return offsets.flatMap(offset => {
       const index = (garageIndex + offset + count) % count
       const { skinId, config } = garageEntries[index]
       const skin = getSkinById(skinId, customCatalog)
-      return skin && skin.modelUrl === garageSkin.modelUrl ? [{ skin, config, index }] : []
+      return skin && skin.modelUrl === garageSkin.modelUrl ? [{ skin, config, index, offset }] : []
     })
   }, [garageSkin, garageEntries, garageIndex, customCatalog])
 
@@ -1099,7 +1123,7 @@ function App() {
     setPhotoMode(false)
     setShowcase(false)
     setGarageIndex(0)
-    setGarageSwitch({ seq: 0, dir: 0 })
+    setGarageSwitch({ seq: 0, dir: 0, mode: 'slide' })
     setGarageEntries(null)
     setGarageFailed(false)
     setGarageOpen(true)
@@ -1111,14 +1135,16 @@ function App() {
       setGarageIndex(nextIndex)
       return
     }
+    const forward = (nextIndex - garageIndex + count) % count
+    const backward = (garageIndex - nextIndex + count) % count
+    const isAdjacent = forward === 1 || backward === 1
     let dir = explicitDir ?? 0
     if (dir === 0) {
-      const forward = (nextIndex - garageIndex + count) % count
-      const backward = (garageIndex - nextIndex + count) % count
       dir = forward <= backward ? 1 : -1
     }
+    const mode: 'slide' | 'jump' = isAdjacent ? 'slide' : 'jump'
     setGarageIndex(nextIndex)
-    setGarageSwitch(prev => ({ seq: prev.seq + 1, dir }))
+    setGarageSwitch(prev => ({ seq: prev.seq + 1, dir, mode }))
   }, [garageEntries?.length, garageIndex])
 
   const handleCapturePhoto = React.useCallback(async () => {
@@ -1690,7 +1716,7 @@ function App() {
             showcase={showcase}
             photoMode={photoMode}
             idleOrbit={idleOrbit && !garageOpen}
-            cameraPreset={!garageOpen ? cameraView : garageNeighbors?.length === 2 ? 'lineup' : garageNeighbors?.length ? 'pair' : 'garage'}
+            cameraPreset={!garageOpen ? cameraView : (garageNeighbors?.length ?? 0) >= 2 ? 'lineup' : garageNeighbors?.length ? 'pair' : 'garage'}
             garageNeighbors={garageNeighbors}
             onGarageSelect={handleSelectGarage}
             garageSwitch={garageSwitch}
@@ -1755,6 +1781,7 @@ function App() {
             <Garage
               entries={garageEntries}
               index={garageIndex}
+              direction={garageSwitch.dir}
               name={garageSkin?.name}
               local={localGarage}
               failed={garageFailed}
@@ -1775,40 +1802,62 @@ function App() {
                 if (garageSkin && garageEntry) void handleDownloadSkin(garageSkin, garageEntry.config)
               }}
             >
-              <SegmentedControl options={MOOD_OPTIONS} value={mood} onChange={setMood} ariaLabel="Lighting mood" tone="utility" />
+              <MoodIsland mood={mood} onChange={setMood} />
             </Garage>
           )}
 
-          {showcase && (
-            <button type="button" className="stop-showcase ds-control" onClick={stopShowcase} aria-label="Stop showcase">
+          <div
+            className="samify-island stop-showcase"
+            data-open={showcase}
+            aria-hidden={!showcase}
+            inert={!showcase}
+          >
+            <button
+              type="button"
+              className="samify-island-body ds-control stop-showcase-btn"
+              onClick={stopShowcase}
+              aria-label="Stop showcase"
+            >
               <Square size={13} fill="currentColor" /> Stop
             </button>
-          )}
+          </div>
 
-          {photoMode && !garageOpen && !showcase && (
-            <div className="photo-hud studio-strip" role="toolbar" aria-label="Photo mode controls">
+          <div
+            className="samify-island photo-hud"
+            data-open={photoMode && !garageOpen && !showcase}
+            aria-hidden={!(photoMode && !garageOpen && !showcase)}
+            inert={!(photoMode && !garageOpen && !showcase)}
+            role="toolbar"
+            aria-label="Photo mode controls"
+          >
+            <div className="samify-island-body">
               <button
                 type="button"
-                className="ds-icon-button"
+                className="island-pill-btn island-morph"
                 aria-label="Camera views"
-                title="Camera views"
+                data-tip="Views"
+                data-tip-pos="top"
                 popoverTarget="photo-camera-views"
                 onClick={e => {
                   const rect = e.currentTarget.getBoundingClientRect()
                   const menu = photoViewsRef.current
                   if (!menu) return
-                  menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 266))}px`
-                  menu.style.bottom = `${window.innerHeight - rect.top + 12}px`
+                  const idealLeft = rect.left + rect.width / 2 - 128
+                  menu.style.left = `${Math.max(8, Math.min(idealLeft, window.innerWidth - 264))}px`
+                  menu.style.bottom = `${window.innerHeight - rect.top + 14}px`
                 }}
               >
-                <Camera size={17} />
+                <span className="island-pill-icon"><Camera size={16} /></span>
+                <span className="island-pill-label-wrap">
+                  <span className="island-pill-label">Views</span>
+                </span>
               </button>
               <div ref={photoViewsRef} id="photo-camera-views" popover="auto" className="studio-popover">
                 <div className="grid grid-cols-2 gap-xs">
                   {CAMERA_VIEW_OPTIONS.map(([key, label]) => (
                     <button
                       type="button"
-                      className="ds-control rounded-sm bg-carbon-elevated py-2 hover:text-shiba-gold"
+                      className="ds-control island-popover-option"
                       key={key}
                       onClick={() => { photoViewsRef.current?.hidePopover(); selectCamera(key) }}
                     >
@@ -1817,35 +1866,73 @@ function App() {
                   ))}
                 </div>
               </div>
-              <ShutterButton size="sm" onClick={() => void handleCapturePhoto()}>
-                {photoSaved ? <Check size={15} className="ds-check-pop" /> : <Aperture size={15} />}
-                <span>{photoSaved ? 'Saved!' : 'Screenshot'}</span>
-              </ShutterButton>
               <button
                 type="button"
-                className="ds-icon-button"
+                className={`island-pill-btn island-cta ${photoSaved ? 'ds-download-success' : ''}`}
+                onClick={() => void handleCapturePhoto()}
+              >
+                <span className="island-pill-icon">
+                  {photoSaved ? <Check size={15} className="ds-check-pop" /> : <Aperture size={15} />}
+                </span>
+                <span className="island-pill-label-always">{photoSaved ? 'Saved!' : 'Screenshot'}</span>
+              </button>
+              <button
+                type="button"
+                className="island-pill-btn island-morph"
                 aria-label="Exit photo mode"
-                title="Exit photo mode (Esc)"
+                data-tip="Exit (Esc)"
+                data-tip-pos="top"
                 onClick={exitPhotoMode}
               >
-                <X size={16} />
+                <span className="island-pill-icon"><X size={16} /></span>
+                <span className="island-pill-label-wrap">
+                  <span className="island-pill-label">Exit</span>
+                </span>
               </button>
             </div>
-          )}
+          </div>
 
-          <div hidden={garageOpen || showcase || photoMode} className="studio-layout">
-            <div className="studio-profile studio-strip">
-              {effectiveSession?.authenticated && (
-                <button className="ds-control inline-flex items-center gap-xs px-sm" disabled={downloadingSkin} onClick={openGarage}>
-                  <Warehouse size={16} /> My Garage
+          <div
+            data-hidden={garageOpen || showcase || photoMode}
+            aria-hidden={garageOpen || showcase || photoMode}
+            inert={garageOpen || showcase || photoMode}
+            className="studio-layout"
+          >
+            <div className="samify-island studio-profile">
+              <div className="samify-island-body">
+                {effectiveSession?.authenticated && (
+                  <button
+                    type="button"
+                    className="island-pill-btn island-morph"
+                    aria-label="My Garage"
+                    data-tip="My Garage"
+                    data-tip-pos="bottom"
+                    disabled={downloadingSkin}
+                    onClick={openGarage}
+                  >
+                    <span className="island-pill-icon"><Warehouse size={16} /></span>
+                    <span className="island-pill-label-wrap">
+                      <span className="island-pill-label">Garage</span>
+                    </span>
+                  </button>
+                )}
+                <AccountPill session={effectiveSession} onLogout={handleLogout} returnTo={returnToPath} className="studio-account" />
+                <button
+                  type="button"
+                  className="island-pill-btn island-morph island-settings-btn"
+                  popoverTarget="studio-settings"
+                  aria-label="Settings"
+                  data-tip="Settings"
+                  data-tip-pos="bottom"
+                >
+                  <span className="island-pill-icon"><SlidersHorizontal size={16} /></span>
+                  <span className="island-pill-label-wrap">
+                    <span className="island-pill-label">Settings</span>
+                  </span>
                 </button>
-              )}
-              <AccountPill session={effectiveSession} onLogout={handleLogout} returnTo={returnToPath} className="studio-account" />
-              <button type="button" className="ds-icon-button" popoverTarget="studio-settings" aria-label="Settings" title="Settings">
-                <SlidersHorizontal size={17} />
-              </button>
+              </div>
             </div>
-            <SegmentedControl options={MOOD_OPTIONS} value={mood} onChange={setMood} ariaLabel="Lighting mood" tone="utility" className="studio-mood" />
+            <MoodIsland mood={mood} onChange={setMood} className="studio-mood" />
             <div ref={studioFrame} className="studio-frame" />
             <PreviewControls
               onView={selectCamera}
@@ -1874,9 +1961,11 @@ function App() {
                   onClick={() => setPanelOpen(true)}
                   aria-label="Open studio controls"
                   title="Show panel"
-                  className="ds-label inline-flex h-9 items-center gap-xs px-sm text-paddock-chalk hover:text-white transition-colors"
+                  className="studio-controls-island ds-label inline-flex h-10 items-center gap-xs pr-3 pl-1.5 text-paddock-chalk hover:text-white transition-colors"
                 >
-                  <ChevronRight size={16} className="text-shiba-amber" />
+                  <span className="island-controls-dot" aria-hidden="true">
+                    <ChevronRight size={15} />
+                  </span>
                   <span>Controls</span>
                 </button>
               </ChamferFrame>
@@ -1885,7 +1974,7 @@ function App() {
               <ChamferFrame
                 as="aside"
                 size="md"
-                tone="hud"
+                tone="amber"
                 aria-label="Studio controls"
                 className="ds-drawer"
                 bodyClassName="ds-drawer-body flex flex-col gap-md overflow-y-auto p-md"
@@ -1915,6 +2004,11 @@ function App() {
                   )}
                 </div>
 
+                <div
+                  key={studioTier}
+                  data-dir={studioTier === 'standard' ? 'right' : 'left'}
+                  className="ds-tier-pane flex flex-col gap-md"
+                >
                 {studioTier === 'custom' || !activeStandardFamily ? (
                   <>
                     {/* 1. Custom skin and paint reset */}
@@ -2093,7 +2187,8 @@ function App() {
                       />
 
                       <div
-                        className="grid grid-cols-2 gap-xs"
+                        key={standardVariant}
+                        className="ds-variant-grid grid grid-cols-2 gap-xs"
                         role="radiogroup"
                         aria-label="Standard skin colorway"
                       >
@@ -2126,10 +2221,8 @@ function App() {
                                 }
                               }}
                               onClick={() => handleSelectStandardFamily(fam.id)}
-                              className={`ds-std-card group relative flex flex-col overflow-hidden rounded-sm border text-left transition-all ${
-                                isSelected
-                                  ? 'ds-std-card-active border-shiba-amber bg-carbon-elevated shadow-[inset_0_0_18px_rgba(245,158,11,0.14)]'
-                                  : 'border-white/10 bg-carbon-well hover:border-white/25 hover:bg-carbon-chamber'
+                              className={`ds-std-card group relative flex flex-col overflow-hidden text-left ${
+                                isSelected ? 'ds-std-card-active' : ''
                               }`}
                             >
                               <div className="relative flex h-12 w-full items-center justify-center px-1.5 pt-1">
@@ -2164,6 +2257,7 @@ function App() {
                     </div>
                   </>
                 )}
+                </div>
 
                 {showDriverName && (
                   <label className="flex flex-col gap-xs border-t border-white/10 pt-sm">
@@ -2171,7 +2265,7 @@ function App() {
                       Nameplate <span>{driverName.length}/{NAME_LIMIT}</span>
                     </span>
                     <input
-                      className="w-full rounded-md border border-white/15 bg-black/20 px-3 py-2 text-sm text-paddock-chalk focus:border-shiba-gold"
+                      className="ds-input-well ds-control w-full bg-transparent text-paddock-chalk placeholder:text-paddock-ash focus:outline-none"
                       placeholder="SAMIFYING"
                       maxLength={NAME_LIMIT}
                       value={driverName}

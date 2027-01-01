@@ -73,7 +73,7 @@ export const ColorWell: React.FC<ColorWellProps> = ({
         }}
       />
       <div id={pickerId} ref={picker} popover="auto"
-        className="fixed inset-auto left-3 m-0 w-72 max-w-[94vw] rounded-md border border-white/20 bg-carbon-chamber p-sm text-paddock-chalk shadow-xl">
+        className="studio-popover left-3 w-72 max-w-[94vw]">
         <div className="flex items-center gap-xs">
           <span className="size-6 rounded-xs border border-white/25" style={{ backgroundColor: value }} />
           <strong className="ds-telemetry select-text">{value.toUpperCase()}</strong>

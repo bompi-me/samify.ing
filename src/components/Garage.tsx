@@ -6,6 +6,7 @@ import { ShutterButton } from './ui/ShutterButton'
 interface GarageProps {
   entries: GarageEntry[] | null
   index: number
+  direction?: number
   name?: string
   local: boolean
   failed: boolean
@@ -21,7 +22,7 @@ interface GarageProps {
 }
 
 export function Garage({
-  entries, index, name, local, failed, progress, downloaded, error, onRetry, onSelect, onBack, onEdit, onDownload, children,
+  entries, index, direction = 0, name, local, failed, progress, downloaded, error, onRetry, onSelect, onBack, onEdit, onDownload, children,
 }: GarageProps) {
   const count = entries?.length ?? 0
   const entry = entries?.[index]
@@ -30,7 +31,7 @@ export function Garage({
   const next = index + 1 < count ? index + 1 : 0
 
   React.useEffect(() => {
-    selected.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    selected.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
   }, [index, entries])
 
   React.useEffect(() => {
@@ -57,7 +58,7 @@ export function Garage({
             {!local && <div className="ds-micro text-shiba-gold">Premium unlocks</div>}
           </div>
         </div>
-        <div className="pointer-events-auto w-72 max-w-full">{children}</div>
+        <div className="pointer-events-auto flex justify-end">{children}</div>
       </header>
 
       {count > 1 && <>
@@ -79,7 +80,12 @@ export function Garage({
           </>
         ) : (
           <>
-            <div aria-live="polite" className="pointer-events-auto text-center">
+            <div
+              key={computeConfigHash(entry.skinId, entry.config)}
+              data-dir={direction < 0 ? 'left' : direction > 0 ? 'right' : 'none'}
+              aria-live="polite"
+              className="garage-meta pointer-events-auto text-center"
+            >
               <h2 className="ds-title m-0">{name ?? 'Skin unavailable'}</h2>
               <div className="ds-telemetry select-text">
                 {entry.config.colors[0].toUpperCase()}

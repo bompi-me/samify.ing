@@ -3,9 +3,12 @@ import * as THREE from 'three'
 export interface GarageSlotRef {
   group: THREE.Group
   shadow: THREE.Mesh
+  offset: number
   basePos: THREE.Vector3
   baseRotY: number
 }
+
+export type GarageTransitionMode = 'slide' | 'jump'
 
 export interface CarEffectsUpdateResult {
   brake: number
@@ -13,6 +16,45 @@ export interface CarEffectsUpdateResult {
   carOffsetZ: number
   carOffsetYaw: number
   isAnimating: boolean
+}
+
+const WHEEL_RADIUS = 0.433
+
+function smootherstep01(t: number): number {
+  const x = THREE.MathUtils.clamp(t, 0, 1)
+  return x * x * x * (x * (x * 6 - 15) + 10)
+}
+
+/**
+ * Continuous showroom arc pose for slot coordinate `s`:
+ *   s =  0  -> center spotlight (0, 0, 0)
+ *   s = ±1  -> visible side cars (±3.3, 0, -1.35), yaw ∓0.18
+ *   s = ±2  -> off-screen staging wings (±9.4, 0, -3.4), yaw ∓0.34
+ */
+export function evaluateGarageArcPose(s: number, isPair: boolean): { x: number; z: number; rotY: number } {
+  if (isPair) {
+    return {
+      x: s * 3.3,
+      z: -0.8 * Math.abs(s),
+      rotY: -0.18 * s,
+    }
+  }
+  const abs = Math.abs(s)
+  const sign = Math.sign(s)
+  if (abs <= 1) {
+    return {
+      x: s * 3.3,
+      z: -1.35 * abs * abs,
+      rotY: -0.18 * s,
+    }
+  }
+  // Smoothly extend beyond ±1 out past the camera frustum edges so cars enter/exit cleanly off-screen
+  const extra = abs - 1
+  return {
+    x: sign * (3.3 + extra * 6.1),
+    z: -(1.35 + extra * 2.05),
+    rotY: -sign * (0.18 + extra * 0.16),
+  }
 }
 
 export function createCarEffectsController() {
@@ -24,12 +66,15 @@ export function createCarEffectsController() {
   let wheelSpinSpeed = 0
 
   let taillightFlashTime = -1
-  const TAILLIGHT_FLASH_DURATION = 0.68
+  const TAILLIGHT_FLASH_DURATION = 0.72
 
-  let garageSlideActive = false
-  let garageSlideTime = 0
-  let garageSlideDir = 0
-  const GARAGE_SLIDE_DURATION = 0.46
+  let garageAnimActive = false
+  let garageAnimMode: GarageTransitionMode = 'slide'
+  let garageAnimTime = 0
+  let garageAnimDir = 0
+  let garageAnimPrevEase = 0
+  const GARAGE_SLIDE_DURATION = 0.78
+  const GARAGE_JUMP_DURATION = 0.68
 
   const bindCar = (carScene: THREE.Group | null) => {
     activeCar = carScene
@@ -53,11 +98,29 @@ export function createCarEffectsController() {
     taillightFlashTime = 0
   }
 
-  const triggerGarageSlide = (direction: number) => {
-    if (direction === 0) return
-    garageSlideActive = true
-    garageSlideTime = 0
-    garageSlideDir = direction > 0 ? 1 : -1
+  const triggerGarageTransition = (direction: number, mode: GarageTransitionMode) => {
+    garageAnimActive = true
+    garageAnimMode = mode
+    garageAnimTime = 0
+    garageAnimPrevEase = 0
+    garageAnimDir = direction === 0 ? 1 : direction > 0 ? 1 : -1
+  }
+
+  const rollObjectWheels = (root: THREE.Object3D, deltaRad: number) => {
+    root.traverse((obj) => {
+      if (obj.name.startsWith('Wheel_')) {
+        obj.rotation.x += deltaRad
+      }
+    })
+  }
+
+  const settleGarageSlots = (garageSlots: readonly GarageSlotRef[]) => {
+    for (const slot of garageSlots) {
+      slot.group.position.copy(slot.basePos)
+      slot.group.rotation.set(0, slot.baseRotY, 0)
+      slot.group.scale.setScalar(1)
+      slot.group.visible = Math.abs(slot.offset) <= 1
+    }
   }
 
   const update = (
@@ -71,6 +134,7 @@ export function createCarEffectsController() {
     let carPosX = 0
     let carPosZ = 0
     let carYaw = 0
+    let carRoll = 0
     let animating = false
 
     // 1. Taillight flash (skin switch / garage select greeting)
@@ -81,11 +145,11 @@ export function createCarEffectsController() {
       } else {
         const u = taillightFlashTime / TAILLIGHT_FLASH_DURATION
         const pulse =
-          u < 0.16
-            ? u / 0.16
-            : u < 0.36
+          u < 0.18
+            ? smootherstep01(u / 0.18)
+            : u < 0.38
               ? 1.0
-              : Math.pow(1 - (u - 0.36) / 0.64, 1.8)
+              : Math.pow(1 - (u - 0.38) / 0.62, 1.8)
         brake = Math.max(brake, pulse)
         animating = true
       }
@@ -109,63 +173,123 @@ export function createCarEffectsController() {
       }
     }
 
-    // 3. Garage carousel slide
-    if (garageSlideActive) {
+    // 3. Garage carousel slide (adjacent ±1 step) or direct showroom roll-in (far swatch jump)
+    if (garageAnimActive) {
       if (!allowMotion) {
-        garageSlideActive = false
+        garageAnimActive = false
+        settleGarageSlots(garageSlots)
+      } else if (garageAnimMode === 'jump') {
+        garageAnimTime += safeDt
+        const rawT = Math.min(1, garageAnimTime / GARAGE_JUMP_DURATION)
+        const ease = smootherstep01(rawT)
+        const dEase = Math.max(0, ease - garageAnimPrevEase)
+        garageAnimPrevEase = ease
+        const rem = 1 - ease
+
+        // All 3 visible showroom cars glide cleanly forward from the rear of the bay
+        const jumpDist = 3.2
+        carPosZ -= jumpDist * rem
+        const wheelDelta = (jumpDist * dEase) / WHEEL_RADIUS
+        for (const w of frontWheels) w.rotation.x += wheelDelta
+        for (const w of rearWheels) w.rotation.x += wheelDelta
+
         for (const slot of garageSlots) {
-          slot.group.position.copy(slot.basePos)
-          slot.group.rotation.y = slot.baseRotY
+          const isVisibleSide = Math.abs(slot.offset) <= 1
+          slot.group.visible = isVisibleSide
+          if (!isVisibleSide) continue
+          // Slight graceful stagger so side cars park right behind the center hero car
+          const sideT = Math.min(1, Math.max(0, (rawT - 0.06) / 0.94))
+          const sideEase = smootherstep01(sideT)
+          slot.group.position.set(
+            slot.basePos.x,
+            slot.basePos.y,
+            slot.basePos.z - jumpDist * (1 - sideEase)
+          )
+          slot.group.rotation.set(0, slot.baseRotY, 0)
+          slot.group.scale.setScalar(1)
+          rollObjectWheels(slot.group, wheelDelta * 0.92)
+        }
+
+        if (rawT >= 1) {
+          garageAnimActive = false
+          settleGarageSlots(garageSlots)
+        } else {
+          animating = true
         }
       } else {
-        garageSlideTime += safeDt
-        const rawT = Math.min(1, garageSlideTime / GARAGE_SLIDE_DURATION)
-        const ease = 1 - Math.pow(1 - rawT, 3)
-        const rem = 1 - ease
-        const dir = garageSlideDir
+        garageAnimTime += safeDt
+        const rawT = Math.min(1, garageAnimTime / GARAGE_SLIDE_DURATION)
+        const ease = smootherstep01(rawT)
+        const dEase = Math.max(0, ease - garageAnimPrevEase)
+        garageAnimPrevEase = ease
+        const dir = garageAnimDir
+        const isPair = garageSlots.length === 1
 
-        carPosX += dir * 3.3 * rem
-        carPosZ += -1.35 * rem
-        carYaw += -dir * 0.18 * rem
+        if (isPair) {
+          // 2-car garage: center and right slot swap cleanly along a smooth arc
+          const pCenter = evaluateGarageArcPose(1 - ease, true)
+          const pSide = evaluateGarageArcPose(ease, true)
+          carPosX = pCenter.x
+          carPosZ = pCenter.z + Math.sin(ease * Math.PI) * 0.35
+          carYaw = pCenter.rotY
+          const wheelDelta = (3.4 * dEase) / WHEEL_RADIUS
+          for (const w of frontWheels) w.rotation.x += wheelDelta
+          for (const w of rearWheels) w.rotation.x += wheelDelta
 
-        const wheelSlideDelta = (safeDt / GARAGE_SLIDE_DURATION) * 2.4 * (1 - rawT)
-        for (const w of frontWheels) w.rotation.x += wheelSlideDelta
-        for (const w of rearWheels) w.rotation.x += wheelSlideDelta
+          const slot = garageSlots[0]
+          slot.group.visible = true
+          slot.group.position.set(pSide.x, slot.basePos.y, pSide.z - Math.sin(ease * Math.PI) * 0.35)
+          slot.group.rotation.set(0, pSide.rotY, 0)
+          rollObjectWheels(slot.group, -wheelDelta)
+        } else {
+          // 3+ car garage: every car glides continuously along slot coordinate s from (offset + dir) -> offset
+          // Outgoing 3rd car (offset = -2 * dir) starts at -dir (exact previous visible side slot) and rolls off-screen!
+          const centerS = dir * (1 - ease)
+          const centerPose = evaluateGarageArcPose(centerS, false)
+          carPosX = centerPose.x
+          carPosZ = centerPose.z
+          carYaw = centerPose.rotY
+          carRoll = -dir * Math.sin(ease * Math.PI) * 0.011
 
-        for (const slot of garageSlots) {
-          const isOldCenterSlot = Math.sign(slot.basePos.x) === -dir
-          if (isOldCenterSlot) {
-            slot.group.position.set(
-              slot.basePos.x * ease,
-              slot.basePos.y,
-              slot.basePos.z * ease
-            )
-            slot.group.rotation.y = slot.baseRotY * ease
-          } else {
-            slot.group.position.set(
-              slot.basePos.x + dir * 2.2 * rem,
-              slot.basePos.y,
-              slot.basePos.z - 0.9 * rem
-            )
-            slot.group.rotation.y = slot.baseRotY - dir * 0.12 * rem
+          const centerWheelDelta = (3.6 * dEase) / WHEEL_RADIUS
+          for (const w of frontWheels) w.rotation.x += centerWheelDelta
+          for (const w of rearWheels) w.rotation.x += centerWheelDelta
+
+          for (const slot of garageSlots) {
+            const startS = slot.offset + dir
+            // The far-side staging slot in the direction of motion (+2*dir) starts at ±3 (off-screen) and stays hidden
+            if (Math.abs(startS) > 2.01) {
+              slot.group.visible = false
+              continue
+            }
+            const curS = THREE.MathUtils.lerp(startS, slot.offset, ease)
+            const pose = evaluateGarageArcPose(curS, false)
+            slot.group.visible = true
+            slot.group.position.set(pose.x, slot.basePos.y, pose.z)
+            slot.group.rotation.set(0, pose.rotY, -dir * Math.sin(ease * Math.PI) * 0.009)
+            slot.group.scale.setScalar(1)
+            const distMul = Math.abs(slot.offset) === 2 || Math.abs(startS) === 2 ? 1.55 : 1.0
+            rollObjectWheels(slot.group, centerWheelDelta * distMul * (slot.offset === -dir ? -0.85 : 1.0))
           }
         }
 
         if (rawT >= 1) {
-          garageSlideActive = false
-          for (const slot of garageSlots) {
-            slot.group.position.copy(slot.basePos)
-            slot.group.rotation.y = slot.baseRotY
-          }
+          garageAnimActive = false
+          settleGarageSlots(garageSlots)
         } else {
           animating = true
         }
+      }
+    } else if (garageSlots.length > 0) {
+      // Ensure off-screen staging slots (-2 / +2) stay hidden at rest
+      for (const slot of garageSlots) {
+        slot.group.visible = Math.abs(slot.offset) <= 1
       }
     }
 
     if (activeCar) {
       activeCar.position.set(carPosX, 0, carPosZ)
-      activeCar.rotation.set(0, carYaw, 0)
+      activeCar.rotation.set(0, carYaw, carRoll)
     }
 
     return {
@@ -181,7 +305,7 @@ export function createCarEffectsController() {
     bindCar,
     setDriving,
     triggerTaillightFlash,
-    triggerGarageSlide,
+    triggerGarageTransition,
     update,
   }
 }

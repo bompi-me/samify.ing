@@ -1,7 +1,7 @@
 import React from 'react'
 import { MOOD_PRESETS, type MoodPresetConfig } from '../utils/stadiumMoods'
 import { buildBatchedMapFromGltf, buildBatchedStadiumFromGltf, type SearchlightBeamNode } from '../utils/stadiumGeometry'
-import { createCarEffectsController } from '../utils/carEffects'
+import { createCarEffectsController, evaluateGarageArcPose, type GarageTransitionMode } from '../utils/carEffects'
 import { nameMask, plate, supportsDriverName } from '../utils/driverName'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
@@ -38,9 +38,9 @@ import type {
 interface StadiumViewportProps {
   skin: SkinManifest
   config: SkinStudioConfig
-  garageNeighbors?: readonly { skin: SkinManifest; config: SkinStudioConfig; index: number }[]
-  onGarageSelect?: (index: number) => void
-  garageSwitch?: { seq: number; dir: number }
+  garageNeighbors?: readonly { skin: SkinManifest; config: SkinStudioConfig; index: number; offset: number }[]
+  onGarageSelect?: (index: number, dir?: number) => void
+  garageSwitch?: { seq: number; dir: number; mode: GarageTransitionMode }
   cameraPreset: CameraPreset
   studioFrame: React.RefObject<HTMLDivElement | null>
   braking: boolean
@@ -1314,7 +1314,7 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
     setShowcase: (active: boolean) => void
     setDriving: (active: boolean) => void
     triggerTaillightFlash: () => void
-    triggerGarageSlide: (dir: number) => void
+    triggerGarageTransition: (dir: number, mode: GarageTransitionMode) => void
     ensureOuterArenaLoaded: () => void
     wakeRenderLoop: () => void
   } | null>(null)
@@ -1375,7 +1375,7 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
 
   React.useEffect(() => {
     if (garageSwitch && garageSwitch.seq > 0) {
-      runtimeHandlesRef.current?.triggerGarageSlide(garageSwitch.dir)
+      runtimeHandlesRef.current?.triggerGarageTransition(garageSwitch.dir, garageSwitch.mode)
       runtimeHandlesRef.current?.triggerTaillightFlash()
       runtimeHandlesRef.current?.wakeRenderLoop()
     }
@@ -1605,11 +1605,12 @@ export const StadiumViewport: React.FC<StadiumViewportProps> = ({
 
       raycaster.setFromCamera(pointerNdc, camera)
       if (garageSlots.length && loadedCarScene && !downloadingSkinRef.current) {
-        const hit = raycaster.intersectObjects([loadedCarScene, ...garageSlots.map(slot => slot.group)], true)[0]
+        const clickableSlots = garageSlots.filter(slot => Math.abs(slot.offset) <= 1)
+        const hit = raycaster.intersectObjects([loadedCarScene, ...clickableSlots.map(slot => slot.group)], true)[0]
         let obj: THREE.Object3D | null = hit?.object
         while (obj && obj.parent !== carRig) obj = obj.parent
-        const slot = garageSlots.find(slot => slot.group === obj)
-        if (slot) onGarageSelectRef.current?.(slot.index)
+        const slot = clickableSlots.find(slot => slot.group === obj)
+        if (slot) onGarageSelectRef.current?.(slot.index, slot.offset)
         return
       }
       if (!placingCarRef.current || !batchedMapGroup) return
@@ -1914,7 +1915,13 @@ varying vec3 vWaterWorldNrm;`
     const applyCameraFov = () => {
       const eff = getEffectiveCameraPreset(presetRef.current, mapMetaRef.current)
       // Frame the car inside the unobstructed area while drawing the stadium edge to edge.
-      const frame = studioFrame.current?.getBoundingClientRect()
+      const frameEl = studioFrame.current
+      const isLayoutHidden = Boolean(
+        photoModeRef.current ||
+        tour ||
+        frameEl?.closest('[data-hidden="true"]')
+      )
+      const frame = isLayoutHidden ? null : frameEl?.getBoundingClientRect()
       const width = frame?.width || viewportWidth
       const height = frame?.height || viewportHeight
       camera.fov = eff.fov ?? computeResponsiveFov(width / height)
@@ -2250,6 +2257,7 @@ varying vec3 vWaterWorldNrm;`
     const garageSlots: {
       group: THREE.Group
       shadow: THREE.Mesh
+      offset: number
       basePos: THREE.Vector3
       baseRotY: number
       index: number
@@ -2671,7 +2679,7 @@ varying vec3 vWaterWorldNrm;`
       if (
         !inFlightSkinKey &&
         garageSlots.length === (neighbors?.length ?? 0) &&
-        garageSlots.every((slot, i) => slot.skin === neighbors?.[i].skin) &&
+        garageSlots.every((slot, i) => slot.skin === neighbors?.[i].skin && slot.offset === neighbors?.[i].offset) &&
         activeSkinIdApplied === targetSkin.id &&
         activeQualityApplied === targetTier &&
         activeSkinBaseUrlApplied === targetSkin.parts.skin.baseUrl &&
@@ -2869,13 +2877,15 @@ varying vec3 vWaterWorldNrm;`
           for (const slot of garageSlots) carRig.remove(slot.group)
           garageSlots.length = 0
 
-          neighbors?.forEach(({ skin, config, index }, i) => {
+          const isPair = (neighbors?.length ?? 0) === 1
+          neighbors?.forEach(({ skin, config, index, offset }, i) => {
             const slot = new THREE.Group()
-            const side = neighbors.length === 2 && i === 0 ? -1 : 1
-            const basePos = new THREE.Vector3(side * 3.3, 0, neighbors.length === 2 ? -1.35 : -0.8)
-            const baseRotY = -side * 0.18
+            const pose = evaluateGarageArcPose(offset, isPair)
+            const basePos = new THREE.Vector3(pose.x, 0, pose.z)
+            const baseRotY = pose.rotY
             slot.position.copy(basePos)
             slot.rotation.y = baseRotY
+            slot.visible = Math.abs(offset) <= 1
             const model = carTemplate!.clone()
             const shadow = contactShadowMesh.clone()
             shadow.rotation.set(-Math.PI / 2, 0, 0)
@@ -2887,7 +2897,7 @@ varying vec3 vWaterWorldNrm;`
             const finishMaterials = paintCar(model, skin, config, uniforms, otherTextures[i])
             slot.add(model, shadow)
             carRig.add(slot)
-            garageSlots.push({ group: slot, shadow, basePos, baseRotY, index, skin, uniforms, finishMaterials })
+            garageSlots.push({ group: slot, shadow, offset, basePos, baseRotY, index, skin, uniforms, finishMaterials })
           })
 
           const prevResources = activeSkinResources
@@ -3099,7 +3109,7 @@ varying vec3 vWaterWorldNrm;`
       setShowcase,
       setDriving: carEffects.setDriving,
       triggerTaillightFlash: carEffects.triggerTaillightFlash,
-      triggerGarageSlide: carEffects.triggerGarageSlide,
+      triggerGarageTransition: carEffects.triggerGarageTransition,
       ensureOuterArenaLoaded,
       wakeRenderLoop,
     }
